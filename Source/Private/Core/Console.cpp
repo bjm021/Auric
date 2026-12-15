@@ -277,7 +277,7 @@ void ListModesCommand(ConsoleContext& cc)
 {
     size_t count;
     const ModeInfo* modes = GetKnownModes(count);
-    KYBER_LOG(LogLevel::Info, "Game modes (id, menu name; ? = not confirmed yet):");
+    KYBER_LOG(LogLevel::Info, "Game modes (id, menu name):");
     for (size_t i = 0; i < count; ++i)
     {
         KYBER_LOG(LogLevel::Info, "  " << modes[i].id << "  " << modes[i].menuName);

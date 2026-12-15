@@ -48,7 +48,7 @@ static const LevelInfo s_levels[] = {
 
 // The options of the GameMode criterion (Gameplay/GameModes/GameModeInclusionSettings), read from
 // game memory at the main menu. The level data only reacts to these exact values: a misspelled
-// mode loads the level without its game mode.
+// mode loads the level without its game mode. Menu names confirmed in-game (session 5).
 static const ModeInfo s_modes[] = {
     { "WalkerAssault", "Walker Assault" },
     { "Supremacy", "Supremacy" },
@@ -59,12 +59,12 @@ static const ModeInfo s_modes[] = {
     { "Cargo", "Cargo" },
     { "HeroesVersusVillains", "Heroes vs. Villains" },
     { "HeroHunt", "Hero Hunt" },
-    { "HeroTeamDeathmatch", "Hero Battles?" },
-    { "RebelAssault", "Turning Point?" },
+    { "HeroTeamDeathmatch", "Hero Blast (cut, never released)" },
+    { "RebelAssault", "Turning Point (Walker Assault maps)" },
     { "Payload", "Extraction" },
-    { "HeroAssault", "Sabotage?" },
-    { "SpaceBattle", "Battle Station?" },
-    { "SpaceToGround", "Battle on Scarif?" },
+    { "HeroAssault", "Sabotage (Bespin)" },
+    { "SpaceBattle", "Battle Station (Death Star)" },
+    { "SpaceToGround", "Infiltration (Scarif)" },
     { "Coop1p", "Missions, solo" },
     { "Coop2p", "Missions, co-op" },
     { "SplitScreen", "Missions, split screen" },

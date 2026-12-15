@@ -18,7 +18,7 @@ struct LevelInfo
 struct ModeInfo
 {
     const char* id;       // the GameMode inclusion value the level data checks
-    const char* menuName; // what the game's menu calls it; "?" marks an unconfirmed guess
+    const char* menuName; // what the game's menu calls it
 };
 
 const LevelInfo* GetKnownLevels(size_t& count);
