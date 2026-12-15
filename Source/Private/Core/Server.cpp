@@ -44,6 +44,13 @@ Server::~Server()
 
 void Server::Start(const char* level, const char* mode, int maxPlayers, SocketSpawnInfo info)
 {
+    // Restarting while hosting: stop first, so the Startup handler in ClientChangeStateHk doesn't
+    // run Stop() (hooks off, Level = FrontEnd) in the middle of this start.
+    if (m_running)
+    {
+        Stop();
+    }
+
     EnableGameHooks();
 
     ClientLobbyInformation* clientLobby = ClientLobbyInformation::Get();
@@ -141,6 +148,13 @@ __int64 CreateServerBackendHk(BackendType backendType, __int64 serverArena, __in
 {
     static const auto trampoline = HookManager::Call(CreateServerBackendHk);
 
+    // Only while Auric hosts. The main menu also runs on a local server; forcing Peer there leaves
+    // the client unable to attach (LeaveIngame <-> WaitingForLevel loop after a Stop).
+    if (!g_program->m_server->m_running)
+    {
+        return trampoline(backendType, serverArena, configuration);
+    }
+
     BackendType newBackendType = Backend_Peer;
 
     KYBER_LOG(LogLevel::Debug, "Initialzed Server with Backend " << BackendTypeToString(newBackendType));
@@ -214,7 +228,10 @@ void Server::Initialize()
 
 void Server::Stop()
 {
+    KYBER_LOG(LogLevel::Info, "[Server] Stopping");
     m_running = false;
+    // Same reason as in CreateServerBackendHk: the next (menu) server must start unmodified.
+    DisableGameHooks();
     UDPSocket* socket = m_socketManager->m_sockets.back();
     m_socketManager->Close(socket);
     socket->Close();
