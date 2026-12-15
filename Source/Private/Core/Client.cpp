@@ -19,7 +19,7 @@ Client::Client()
     : m_clientState(ClientState_None)
     , m_socketManager(new SocketManager(ProtocolDirection::Serverbound, SocketSpawnInfo(false, "", "")))
 {
-   Settings<OnlineSettings>("Online")->MatchmakingScenario = "DevUltraQuick";
+   SetEngineString(Settings<OnlineSettings>("Online")->MatchmakingScenario, "DevUltraQuick");
 
     KYBER_LOG(LogLevel::Info, "[Client] Initializing");
 }
@@ -40,14 +40,14 @@ __int64 ClientChangeStateHk(GameClient* inst, ClientState currentClientState, Cl
             server->Stop();
 
             GameSettings* gameSettings = Settings<GameSettings>("Game");
-            gameSettings->Level = "Levels/FrontEnd/FrontEnd";
-            gameSettings->DefaultLayerInclusion = "";
+            SetEngineString(gameSettings->Level, "Levels/FrontEnd/FrontEnd");
+            SetEngineString(gameSettings->DefaultLayerInclusion, "");
         }
         else
         {
             if (!g_program->m_joining)
             {
-                Settings<ClientSettings>("Client")->ServerIp = "";
+                SetEngineString(Settings<ClientSettings>("Client")->ServerIp, "");
             }
             else
             {

@@ -148,9 +148,9 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
             nextLevel.level = map->Level;
             nextLevel.gameMode = map->GameMode;
 
-            gameSettings->Level = strdup(map->Level);
+            SetEngineString(gameSettings->Level, map->Level);
             std::string gameModeStr = "GameMode=" + std::string(map->GameMode);
-            gameSettings->DefaultLayerInclusion = strdup(gameModeStr.c_str());
+            SetEngineString(gameSettings->DefaultLayerInclusion, gameModeStr.c_str());
 
             delete map;
             mapList.erase(mapList.begin());

@@ -6,6 +6,8 @@
 #include <Base/Log.h>
 #include <SDK/Funcs.h>
 
+#include <cstring>
+
 namespace Kyber
 {
 TL_DECLARE_FUNC(0x14125D6A0, bool, ForceCard_IncreaseChargeCount, ForceCardSlot* slot, int numCharges)
@@ -17,6 +19,23 @@ PlayerExtentRegistration* OnlineServerPlayerExtent::s_registration = reinterpret
 PlayerExtentRegistration* PersistenceServerPlayerExtent::s_registration = reinterpret_cast<PlayerExtentRegistration*>(0x1427C2C18);
 
 PlayerExtentRegistration* PersistenceClientPlayerExtent::s_registration = reinterpret_cast<PlayerExtentRegistration*>(0x1427C2BE0);
+
+void SetEngineStringRaw(char** field, const char* text)
+{
+    char* tmp = reinterpret_cast<char*>(OFFSET_FB_EMPTY_STRING);
+    const size_t len = text ? strlen(text) : 0;
+    if (len > 0)
+    {
+        // Same as the engine: arena for the temporary's address (falls back to the default arena),
+        // len + 1 bytes, 4-byte alignment.
+        void* arena = FbMemory_GetArena(&tmp, true);
+        tmp = static_cast<char*>(FbArena_Alloc(arena, len + 1, 4));
+        memcpy(tmp, text, len);
+        tmp[len] = '\0';
+    }
+    // Frees the old *field via the engine allocator (unless it is the empty string), takes tmp.
+    FbString_MoveAssign(field, &tmp);
+}
 
 void ForceCardServerPlayerExtent::IncreaseChargeCount(int numCharges)
 {

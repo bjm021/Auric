@@ -49,17 +49,18 @@ void Server::Start(const char* level, const char* mode, int maxPlayers, SocketSp
     ClientLobbyInformation* clientLobby = ClientLobbyInformation::Get();
     clientLobby->info->playerCountTeam1 = maxPlayers;
     clientLobby->info->playerCountTeam2 = maxPlayers;
-    clientLobby->info->gamemode = mode;
-    clientLobby->info->level = level;
+    // Engine-owned string fields: never assign borrowed pointers (see SetEngineString in Funcs.h).
+    SetEngineString(clientLobby->info->gamemode, mode);
+    SetEngineString(clientLobby->info->level, level);
 
     ClientSettings* clientSettings = Settings<ClientSettings>("Client");
-    clientSettings->ServerIp = "";
+    SetEngineString(clientSettings->ServerIp, "");
 
     GameSettings* gameSettings = Settings<GameSettings>("Game");
-    gameSettings->Level = const_cast<char*>(level);
-    gameSettings->StartPoint = "Offline_WalkerAssault";
+    SetEngineString(gameSettings->Level, level);
+    SetEngineString(gameSettings->StartPoint, "Offline_WalkerAssault");
     std::string gameMode = "GameMode=" + std::string(mode);
-    gameSettings->DefaultLayerInclusion = _strdup(gameMode.c_str());
+    SetEngineString(gameSettings->DefaultLayerInclusion, gameMode.c_str());
 
     info.serverMode = "SERVER";
     m_socketSpawnInfo = info;
@@ -76,8 +77,8 @@ void InitLevelSetup(LevelSetup* levelSetup, const char* level, const char* mode,
         "[Server] Loading Level '" << level << "' with mode '" << (mode ? mode : "none") << "' and startpoint '" << startPoint << "'");
 
     LevelSetup_ctor(levelSetup);
-    levelSetup->Name = strdup(level);
-    levelSetup->StartPoint = strdup(startPoint);
+    SetEngineString(levelSetup->Name, level);
+    SetEngineString(levelSetup->StartPoint, startPoint);
 
     if (mode)
     {
