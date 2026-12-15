@@ -6,6 +6,7 @@
 
 #include <cassert>
 #include <iostream>
+#include <share.h>
 #include <sstream>
 #include <stdio.h>
 #include <string>
@@ -44,12 +45,42 @@ enum class LogLevel
 
 #define SHOULD_LOG(level) (level >= Kyber::LogLevel::Current)
 
+// LOCAL PATCH (test rig): also tee every log line to %TEMP%\auric_<pid>.log so the
+// trace survives even when the console window dies with the process.
+// One private file per process (fresh on each load).
+// - _fsopen(_SH_DENYWR), NOT fopen_s: fopen_s opens files non-sharable, which made the log
+//   unreadable to every other process while the game ran (the "lock mystery").
+// - plain `inline`, NOT `static inline`: static gave each .cpp its own FILE*, so every TU but
+//   the first failed to open the file and its log lines were silently lost.
+// - the lambda-initialised static is thread-safe (C++11 magic statics).
+extern "C" unsigned long GetCurrentProcessId(void);
+inline void LocalFileTee(const char* line)
+{
+    static FILE* f = [] {
+        const char* temp = getenv("TEMP");
+        if (!temp || !*temp)
+        {
+            temp = getenv("TMP");
+        }
+        char path[640] = {};
+        sprintf_s(path, sizeof(path), "%s\\auric_%lu.log", (temp && *temp) ? temp : ".",
+                  GetCurrentProcessId());
+        return _fsopen(path, "w", _SH_DENYWR);
+    }();
+    if (f)
+    {
+        fputs(line, f);
+        fflush(f);
+    }
+}
+
 // We could one-line this, but operator<< here returns an ostream, which doesn't have a str() method, and gcc doesn't
 // like that.
 #define STREAM_MESSAGE(message)                                                                                                            \
     std::stringstream ss;                                                                                                                  \
     ss << message << std::endl;                                                                                                            \
-    std::cout << ss.str();
+    std::cout << ss.str();                                                                                                                 \
+    ::Kyber::LocalFileTee(ss.str().c_str());
 
 #define KYBER_LOG_INTERNAL_DEBUG(level, message)                                                                                           \
     if (Kyber::BuildChannel::Current == Kyber::BuildChannel::Debug)                                                                        \
