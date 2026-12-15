@@ -329,13 +329,22 @@ void LoadLevelCommand(ConsoleContext& cc)
         return;
     }
 
-    if (g_program->m_server->m_running)
+    Server* server = g_program->m_server;
+    LevelStart start = MakeLevelStart(levelPath, gamemode, startPoint, difficulty);
+    server->ClearQueuedLoad();
+    if (server->m_running)
     {
-        g_program->m_server->LoadLevel(levelPath.c_str(), gamemode.c_str(), startPoint.c_str(), difficulty);
+        server->LoadLevelStart(start, gamemode);
+    }
+    else if (IsSkirmishLevel(levelPath))
+    {
+        KYBER_LOG(LogLevel::Info, "Skirmish map: starting on Clouds_01 first, switching once it is up");
+        server->QueueLoad(start, gamemode);
+        server->Start("XP2/Levels/Clouds/Clouds_01/Clouds_01", "WalkerAssault", 40, SocketSpawnInfo(false, "", ""));
     }
     else
     {
-        g_program->m_server->Start(levelPath.c_str(), gamemode.c_str(), 40, SocketSpawnInfo(false, "", ""), startPoint.c_str());
+        server->Start(levelPath.c_str(), gamemode.c_str(), 40, SocketSpawnInfo(false, "", ""), startPoint.c_str());
     }
 }
 

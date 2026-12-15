@@ -11,6 +11,7 @@
 #include <SDK/Funcs.h>
 #include <SDK/TypeInfo.h>
 #include <SDK/SDK.h>
+#include <Core/Levels.h>
 #include <Network/SocketManager.h>
 #include <API/KyberAPIService.h>
 
@@ -290,7 +291,17 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
 
         Server::MapEntry map;
         size_t mapIndex = 0, mapCount = 0;
-        if (server->NextMapInRotation(map, mapIndex, mapCount))
+        bool fromList = server->NextMapInRotation(map, mapIndex, mapCount);
+        std::string targetLevel = fromList ? map.level : server->m_currentLevel;
+        std::string targetMode = fromList ? map.mode : server->m_currentMode;
+        if (IsSkirmishLevel(targetLevel))
+        {
+            // LoadNextLevel only carries level and mode; a Skirmish map also needs its start point
+            // and difficulty, or it comes up without the AI. Load it like Auric.LoadLevel does.
+            KYBER_LOG(LogLevel::Info, (fromList ? "Rotation: " : "Map list empty, reloading ") << targetLevel << " (" << targetMode << ")");
+            server->LoadLevelStart(MakeLevelStart(targetLevel, targetMode, "", -1), targetMode);
+        }
+        else if (fromList)
         {
             SetEngineString(gameSettings->Level, map.level.c_str());
             std::string gameModeStr = "GameMode=" + map.mode;
@@ -309,7 +320,10 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
             nextLevel.gameMode = server->m_currentMode.c_str();
             KYBER_LOG(LogLevel::Info, "Map list empty, reloading " << nextLevel.level << " (" << nextLevel.gameMode << ")");
         }
-        ServerMapSequencer_LoadNextLevel(nextLevel);
+        if (!IsSkirmishLevel(targetLevel))
+        {
+            ServerMapSequencer_LoadNextLevel(nextLevel);
+        }
     }
     trampoline(inst, message);
 }

@@ -116,6 +116,44 @@ void Server::LoadLevel(const char* level, const char* mode, const char* startpoi
     ServerLoadLevelMessage_post(&levelSetup, true, true);
 }
 
+void Server::LoadLevelStart(const LevelStart& start, const std::string& displayMode)
+{
+    LoadLevel(start.level.c_str(), start.mode.c_str(), start.startPoint.c_str(), start.difficulty);
+    m_currentMode = displayMode;
+}
+
+void Server::QueueLoad(const LevelStart& start, const std::string& displayMode)
+{
+    std::lock_guard<std::mutex> lock(m_queuedMutex);
+    m_queuedLoad = start;
+    m_queuedDisplayMode = displayMode;
+    m_hasQueuedLoad = true;
+}
+
+void Server::ClearQueuedLoad()
+{
+    std::lock_guard<std::mutex> lock(m_queuedMutex);
+    m_hasQueuedLoad = false;
+}
+
+void Server::RunQueuedLoad()
+{
+    LevelStart start;
+    std::string displayMode;
+    {
+        std::lock_guard<std::mutex> lock(m_queuedMutex);
+        if (!m_hasQueuedLoad)
+        {
+            return;
+        }
+        start = m_queuedLoad;
+        displayMode = m_queuedDisplayMode;
+        m_hasQueuedLoad = false;
+    }
+    KYBER_LOG(LogLevel::Info, "[Server] Switching to the queued map " << start.level);
+    LoadLevelStart(start, displayMode);
+}
+
 bool Server::NextMapInRotation(MapEntry& out, size_t& index, size_t& count)
 {
     std::lock_guard<std::mutex> lock(m_mapListMutex);
@@ -353,6 +391,7 @@ void Server::Stop()
 {
     KYBER_LOG(LogLevel::Info, "[Server] Stopping");
     m_running = false;
+    ClearQueuedLoad();
     // Same reason as in CreateServerBackendHk: the next (menu) server must start unmodified.
     DisableGameHooks();
     RestoreIdleKick();

@@ -92,6 +92,35 @@ const ModeInfo* GetKnownModes(size_t& count)
     return s_modes;
 }
 
+bool IsSkirmishLevel(const std::string& path)
+{
+    return _strnicmp(path.c_str(), "XP_Offline/", 11) == 0;
+}
+
+LevelStart MakeLevelStart(const std::string& level, const std::string& mode, const std::string& startPoint, int difficulty)
+{
+    LevelStart start{ level, mode, startPoint, difficulty };
+    if (!IsSkirmishLevel(level))
+    {
+        return start;
+    }
+    bool isMissionMode = _stricmp(mode.c_str(), "Coop1p") == 0 || _stricmp(mode.c_str(), "Coop2p") == 0 ||
+                         _stricmp(mode.c_str(), "SplitScreen") == 0;
+    if (!isMissionMode)
+    {
+        if (start.startPoint.empty())
+        {
+            start.startPoint = mode + "_Offline"; // verified for WalkerAssault
+        }
+        start.mode = "Coop1p";
+    }
+    if (start.difficulty < 0)
+    {
+        start.difficulty = 9;
+    }
+    return start;
+}
+
 bool ResolveMode(const std::string& name, std::string& out)
 {
     for (const ModeInfo& mode : s_modes)

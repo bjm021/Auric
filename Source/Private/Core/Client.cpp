@@ -38,6 +38,10 @@ __int64 ClientChangeStateHk(GameClient* inst, ClientState currentClientState, Cl
     }
 
     Server* server = g_program->m_server;
+    if (currentClientState == ClientState_Ingame && server->m_running)
+    {
+        server->RunQueuedLoad(); // second step of hosting a Skirmish map, see Server::QueueLoad
+    }
     if (currentClientState == ClientState_Startup)
     {
         if (server->m_running)
