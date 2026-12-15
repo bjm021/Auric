@@ -74,6 +74,8 @@ void Server::Start(const char* level, const char* mode, int maxPlayers, SocketSp
     m_currentLevel = level;
     m_currentMode = mode;
 
+    DisableIdleKick();
+
     g_program->m_client->ChangeState(ClientState_Startup);
 
     m_running = true;
@@ -167,6 +169,10 @@ void ServerUpdateGameHk(void* inst, const void* params)
     trampoline(inst, params);
 
     Server* server = g_program->m_server;
+    if (server != nullptr && server->m_running)
+    {
+        server->EnforceIdleKickOff();
+    }
     if (server != nullptr && server->m_endLevelRequested.exchange(false))
     {
         KYBER_LOG(LogLevel::Info, "[Server] Completing level on request");
@@ -226,12 +232,64 @@ void Server::Initialize()
     InitializeGamePatches();
 }
 
+void Server::DisableIdleKick()
+{
+    WSGameSettings* ws = g_program->LookupSettingsObject<WSGameSettings>(WSGameSettings_TypeInfo);
+    if (!ws)
+    {
+        KYBER_LOG(LogLevel::Warning, "[Server] WSGame settings not found, idle kick stays on");
+        return;
+    }
+    if (!m_idleKickSaved)
+    {
+        m_savedIdleTimeout = ws->NoInteractivityTimeoutTime;
+        m_savedIdleTimeoutFirstSpawn = ws->NoInteractivityTimeoutTimeFirstSpawn;
+        m_savedIdleTimeoutPrivate = ws->PrivateMatchNoInteractivityTimeoutTime;
+        m_idleKickSaved = true;
+    }
+    KYBER_LOG(LogLevel::Info, "[Server] Idle kick off (was " << m_savedIdleTimeout << "s / first spawn "
+                                  << m_savedIdleTimeoutFirstSpawn << "s / private " << m_savedIdleTimeoutPrivate << "s)");
+    EnforceIdleKickOff();
+}
+
+// The idle check (exe+0x11CA780) caches this settings object and reads it every tick; a level load
+// re-applies the data values (180 s / 300 s first spawn), so the override has to be re-asserted.
+void Server::EnforceIdleKickOff()
+{
+    constexpr float kNever = 1.0e9f; // ~31 years
+    WSGameSettings* ws = g_program->LookupSettingsObject<WSGameSettings>(WSGameSettings_TypeInfo);
+    if (!ws || ws->NoInteractivityTimeoutTime == kNever)
+    {
+        return;
+    }
+    KYBER_LOG(LogLevel::Debug, "[Server] Idle kick values were reset (" << ws->NoInteractivityTimeoutTime << "s), re-applying");
+    ws->NoInteractivityTimeoutTime = kNever;
+    ws->NoInteractivityTimeoutTimeFirstSpawn = kNever;
+    ws->PrivateMatchNoInteractivityTimeoutTime = kNever;
+}
+
+void Server::RestoreIdleKick()
+{
+    if (!m_idleKickSaved)
+    {
+        return;
+    }
+    if (WSGameSettings* ws = g_program->LookupSettingsObject<WSGameSettings>(WSGameSettings_TypeInfo))
+    {
+        ws->NoInteractivityTimeoutTime = m_savedIdleTimeout;
+        ws->NoInteractivityTimeoutTimeFirstSpawn = m_savedIdleTimeoutFirstSpawn;
+        ws->PrivateMatchNoInteractivityTimeoutTime = m_savedIdleTimeoutPrivate;
+    }
+    m_idleKickSaved = false;
+}
+
 void Server::Stop()
 {
     KYBER_LOG(LogLevel::Info, "[Server] Stopping");
     m_running = false;
     // Same reason as in CreateServerBackendHk: the next (menu) server must start unmodified.
     DisableGameHooks();
+    RestoreIdleKick();
     UDPSocket* socket = m_socketManager->m_sockets.back();
     m_socketManager->Close(socket);
     socket->Close();

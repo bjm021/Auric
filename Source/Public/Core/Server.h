@@ -43,5 +43,14 @@ public:
 
     // Set from the console thread; consumed on the server thread in ServerUpdateGameHk.
     std::atomic<bool> m_endLevelRequested{ false };
+
+    // Idle kick (WSGameSettings.NoInteractivity*) is disabled while hosting and restored on Stop().
+    void DisableIdleKick();
+    void EnforceIdleKickOff(); // per server tick: the level load re-applies the original values
+    void RestoreIdleKick();
+    bool m_idleKickSaved = false;
+    float m_savedIdleTimeout = 0.f;
+    float m_savedIdleTimeoutFirstSpawn = 0.f;
+    float m_savedIdleTimeoutPrivate = 0.f;
 };
 } // namespace Kyber

@@ -19,6 +19,7 @@
 #include <Windows.h>
 #include <cstdio>
 #include <chrono>
+#include <mutex>
 #include <thread>
 
 #define OFFSET_GET_SETTINGS_OBJECT HOOK_OFFSET(0x140202590)
@@ -57,6 +58,20 @@ Program::Program(HMODULE module)
     GetConsoleMode(stdoutHandle, &dwMode);
     dwMode |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
     SetConsoleMode(stdoutHandle, dwMode);
+
+    // No QuickEdit: a click into this window starts a text selection, which blocks every write to
+    // it, so the next log line from a game thread freezes the whole game until the selection ends.
+    HANDLE conin = CreateFileA("CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                               OPEN_EXISTING, 0, nullptr);
+    if (conin != INVALID_HANDLE_VALUE)
+    {
+        DWORD inMode = 0;
+        if (GetConsoleMode(conin, &inMode))
+        {
+            SetConsoleMode(conin, (inMode & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS);
+        }
+        CloseHandle(conin);
+    }
 
     SetConsoleTitleA(("Kyber v" + KYBER_VERSION).c_str());
 
@@ -110,6 +125,51 @@ __int64 GetSettingsObjectHk(__int64 inst, const char* identifier)
     return trampoline(inst, identifier);
 }
 
+// Ring buffer of recently dispatched message types, for diagnosing what triggers a state change.
+// Names point at the engine's static reflection data, so storing the pointer is safe.
+namespace
+{
+struct RecentMessage
+{
+    const char* name;
+    uint32_t count;
+    uint64_t lastTick;
+};
+constexpr size_t kRecentMessages = 128;
+RecentMessage g_recentMessages[kRecentMessages] = {};
+size_t g_recentHead = 0; // index of the newest entry
+std::mutex g_recentMutex;
+
+void RecordMessage(const char* name)
+{
+    std::lock_guard<std::mutex> lock(g_recentMutex);
+    RecentMessage& newest = g_recentMessages[g_recentHead];
+    if (newest.name == name)
+    {
+        newest.count++;
+        newest.lastTick = GetTickCount64();
+        return;
+    }
+    g_recentHead = (g_recentHead + 1) % kRecentMessages;
+    g_recentMessages[g_recentHead] = { name, 1, GetTickCount64() };
+}
+} // namespace
+
+void DumpRecentMessages(const char* reason)
+{
+    std::lock_guard<std::mutex> lock(g_recentMutex);
+    const uint64_t now = GetTickCount64();
+    KYBER_LOG(LogLevel::Info, "[Diag] Recent messages before " << reason << " (oldest first):");
+    for (size_t i = 1; i <= kRecentMessages; ++i)
+    {
+        const RecentMessage& m = g_recentMessages[(g_recentHead + i) % kRecentMessages];
+        if (m.name && now - m.lastTick < 3000)
+        {
+            KYBER_LOG(LogLevel::Info, "[Diag]   -" << (now - m.lastTick) << "ms " << m.name << " x" << m.count);
+        }
+    }
+}
+
 void MessageManagerDispatchMessageHk(void* inst, Message* message)
 {
     static const auto trampoline = HookManager::Call(MessageManagerDispatchMessageHk);
@@ -126,6 +186,7 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
         return;
     }
 
+    RecordMessage(type->getName());
     std::string typeName = type->getName();
 
     static bool s_announced = false;

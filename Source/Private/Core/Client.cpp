@@ -32,6 +32,11 @@ __int64 ClientChangeStateHk(GameClient* inst, ClientState currentClientState, Cl
 
     KYBER_LOG(LogLevel::Debug, "ClientState changed to " << ClientStateToString(currentClientState));
 
+    if (currentClientState == ClientState_LeaveIngame)
+    {
+        DumpRecentMessages("LeaveIngame");
+    }
+
     Server* server = g_program->m_server;
     if (currentClientState == ClientState_Startup)
     {

@@ -605,6 +605,14 @@ public:
     bool AlwaysAllowJoinAsSpectator;
     bool PCSplitScreen;
 };
+// Layout verified against the engine's reflection data (TypeInfoData exe+0x3055AB8, 21 fields).
+static_assert(offsetof(WSGameSettings, ReleaseVersionName) == 0x20);
+static_assert(offsetof(WSGameSettings, NoInteractivityTimeoutTime) == 0x30);
+static_assert(offsetof(WSGameSettings, NoInteractivityPreKickWarning) == 0x40);
+static_assert(offsetof(WSGameSettings, SupportsDebugging) == 0x4C);
+static_assert(offsetof(WSGameSettings, PCSplitScreen) == 0x56);
+static_assert(sizeof(WSGameSettings) == 0x58);
+constexpr __int64 WSGameSettings_TypeInfo = 0x1430564A0; // for Program::LookupSettingsObject
 
 class AutoPlayerSettings : public SystemSettings
 {
