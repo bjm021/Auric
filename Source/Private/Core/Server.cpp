@@ -45,7 +45,7 @@ Server::~Server()
     KYBER_LOG(LogLevel::Debug, "Destroying Server");
 }
 
-void Server::Start(const char* level, const char* mode, int maxPlayers, SocketSpawnInfo info)
+void Server::Start(const char* level, const char* mode, int maxPlayers, SocketSpawnInfo info, const char* startPoint)
 {
     // Restarting while hosting: stop first, so the Startup handler in ClientChangeStateHk doesn't
     // run Stop() (hooks off, Level = FrontEnd) in the middle of this start.
@@ -70,7 +70,7 @@ void Server::Start(const char* level, const char* mode, int maxPlayers, SocketSp
 
     GameSettings* gameSettings = Settings<GameSettings>("Game");
     SetEngineString(gameSettings->Level, level);
-    SetEngineString(gameSettings->StartPoint, "Offline_WalkerAssault");
+    SetEngineString(gameSettings->StartPoint, (startPoint && *startPoint) ? startPoint : "Offline_WalkerAssault");
     std::string gameMode = "GameMode=" + std::string(mode);
     SetEngineString(gameSettings->DefaultLayerInclusion, gameMode.c_str());
 
@@ -87,14 +87,19 @@ void Server::Start(const char* level, const char* mode, int maxPlayers, SocketSp
     m_hooksRemoved = false;
 }
 
-void InitLevelSetup(LevelSetup* levelSetup, const char* level, const char* mode, const char* startPoint)
+void InitLevelSetup(LevelSetup* levelSetup, const char* level, const char* mode, const char* startPoint, int difficulty)
 {
     KYBER_LOG(LogLevel::Info,
-        "[Server] Loading Level '" << level << "' with mode '" << (mode ? mode : "none") << "' and startpoint '" << startPoint << "'");
+        "[Server] Loading Level '" << level << "' with mode '" << (mode ? mode : "none") << "', startpoint '" << startPoint
+                                    << "', difficulty " << difficulty);
 
     LevelSetup_ctor(levelSetup);
     SetEngineString(levelSetup->Name, level);
     SetEngineString(levelSetup->StartPoint, startPoint);
+    if (difficulty >= 0)
+    {
+        levelSetup->DifficultyIndex = static_cast<uint32_t>(difficulty);
+    }
 
     if (mode)
     {
@@ -102,10 +107,10 @@ void InitLevelSetup(LevelSetup* levelSetup, const char* level, const char* mode,
     }
 }
 
-void Server::LoadLevel(const char* level, const char* mode, const char* startpoint)
+void Server::LoadLevel(const char* level, const char* mode, const char* startpoint, int difficulty)
 {
     LevelSetup levelSetup;
-    InitLevelSetup(&levelSetup, level, mode, startpoint);
+    InitLevelSetup(&levelSetup, level, mode, startpoint, difficulty);
     m_currentLevel = level;
     m_currentMode = mode ? mode : "";
     ServerLoadLevelMessage_post(&levelSetup, true, true);

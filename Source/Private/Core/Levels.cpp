@@ -1,6 +1,6 @@
 // Multiplayer level paths of SWBF (2015), for the map rotation console commands.
 // Taken from the level superbundle names of build 1.0.16.9045 (Data/Win32/**/levels/**.toc);
-// story chapters, offline variants and the frontend are left out.
+// story chapters and the frontend are left out; the Skirmish (offline) variants are at the end.
 
 #include <Core/Levels.h>
 
@@ -44,6 +44,16 @@ static const LevelInfo s_levels[] = {
     { "Beach_01", "XP4/Levels/Beach/Beach_01/Beach_01", "Scarif", "Rogue One: Scarif" },
     { "Beach_02", "XP4/Levels/Beach/Beach_02/Beach_02", "Scarif", "Rogue One: Scarif" },
     { "Beach_03", "XP4/Levels/Beach/Beach_03/Beach_03", "Scarif", "Rogue One: Scarif" },
+    // Skirmish (offline vs AI) variants: they carry the Offline_Shared part with the AI player
+    // provider. Skirmish loads them with GameMode=Coop1p, startpoint "<Mode>_Offline", difficulty 9.
+    { "Arctic_01_Offline", "XP_Offline/Levels/Arctic/Arctic_01_Offline/Arctic_01_Offline", "Hoth", "Skirmish" },
+    { "Arctic_04_Offline", "XP_Offline/Levels/Arctic/Arctic_04_Offline/Arctic_04_Offline", "Hoth", "Skirmish" },
+    { "Desert_01_Offline", "XP_Offline/Levels/Desert/Desert_01_Offline/Desert_01_Offline", "Tatooine", "Skirmish" },
+    { "Desert_02_Offline", "XP_Offline/Levels/Desert/Desert_02_Offline/Desert_02_Offline", "Tatooine", "Skirmish" },
+    { "Forest_01_Offline", "XP_Offline/Levels/Forest/Forest_01_Offline/Forest_01_Offline", "Endor", "Skirmish" },
+    { "Forest_06_Offline", "XP_Offline/Levels/Forest/Forest_06_Offline/Forest_06_Offline", "Endor", "Skirmish" },
+    { "Valley_01_Offline", "XP_Offline/Levels/Valley/Valley_01_Offline/Valley_01_Offline", "Jakku", "Skirmish" },
+    { "Volcanic_01_Offline", "XP_Offline/Levels/Volcanic/Volcanic_01_Offline/Volcanic_01_Offline", "Sullust", "Skirmish" },
 };
 
 // The options of the GameMode criterion (Gameplay/GameModes/GameModeInclusionSettings), read from

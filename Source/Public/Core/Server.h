@@ -26,8 +26,10 @@ public:
     void EnableGameHooks();
     void DisableGameHooks();
 
-    void LoadLevel(const char* level, const char* mode, const char* startpoint);
-    void Start(const char* level, const char* mode, int maxPlayers, SocketSpawnInfo info);
+    // startPoint selects which parts of a level load (Skirmish: "WalkerAssault_Offline" pulls in the
+    // AI). difficulty < 0 keeps the engine default (Skirmish uses 9).
+    void LoadLevel(const char* level, const char* mode, const char* startpoint, int difficulty = -1);
+    void Start(const char* level, const char* mode, int maxPlayers, SocketSpawnInfo info, const char* startPoint = nullptr);
     void Stop();
 
     SocketManager* m_socketManager;

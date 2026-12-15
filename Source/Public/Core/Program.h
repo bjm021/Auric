@@ -20,7 +20,7 @@ namespace Kyber
 __int64 ClientStateChangeHk(__int64 a1, ClientState currentClientState, ClientState lastClientState);
 __int64 GetSettingsObjectHk(__int64 inst, const char* identifier);
 // Diagnostics: log the most recent dispatched message types (repeats collapsed).
-void DumpRecentMessages(const char* reason);
+void DumpRecentMessages(const char* reason, uint64_t windowMs = 3000);
 
 class Program
 {

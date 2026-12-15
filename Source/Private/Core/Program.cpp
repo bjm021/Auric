@@ -139,13 +139,24 @@ struct RecentMessage
     uint32_t count;
     uint64_t lastTick;
 };
-constexpr size_t kRecentMessages = 128;
+constexpr size_t kRecentMessages = 512;
 RecentMessage g_recentMessages[kRecentMessages] = {};
 size_t g_recentHead = 0; // index of the newest entry
 std::mutex g_recentMutex;
 
+// Per-frame traffic that would push everything else out of the ring within a second or two.
+bool IsNoiseMessage(const char* name)
+{
+    return strcmp(name, "PerformanceClientMessage") == 0 || strcmp(name, "ClientInputUnchangedInputMessage") == 0 ||
+           strcmp(name, "ServerPlayerTickMessage") == 0;
+}
+
 void RecordMessage(const char* name)
 {
+    if (IsNoiseMessage(name))
+    {
+        return;
+    }
     std::lock_guard<std::mutex> lock(g_recentMutex);
     RecentMessage& newest = g_recentMessages[g_recentHead];
     if (newest.name == name)
@@ -159,7 +170,7 @@ void RecordMessage(const char* name)
 }
 } // namespace
 
-void DumpRecentMessages(const char* reason)
+void DumpRecentMessages(const char* reason, uint64_t windowMs)
 {
     std::lock_guard<std::mutex> lock(g_recentMutex);
     const uint64_t now = GetTickCount64();
@@ -167,7 +178,7 @@ void DumpRecentMessages(const char* reason)
     for (size_t i = 1; i <= kRecentMessages; ++i)
     {
         const RecentMessage& m = g_recentMessages[(g_recentHead + i) % kRecentMessages];
-        if (m.name && now - m.lastTick < 3000)
+        if (m.name && now - m.lastTick < windowMs)
         {
             KYBER_LOG(LogLevel::Info, "[Diag]   -" << (now - m.lastTick) << "ms " << m.name << " x" << m.count);
         }
@@ -222,6 +233,40 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
             }
             KYBER_LOG(LogLevel::Info, "[Diag] " << typeName << " (" << size << " bytes): " << hex.str());
         }
+    }
+
+    // A failed connect (e.g. NoReply after 15 s) leaves no trace otherwise: dump what both realms
+    // did while the client waited. At most once per 30 s.
+    if (typeName == "NetworkDisconnectedMessage")
+    {
+        static uint64_t s_lastDump = 0;
+        const uint64_t now = GetTickCount64();
+        if (now - s_lastDump > 30000)
+        {
+            s_lastDump = now;
+            DumpRecentMessages("NetworkDisconnected", 20000);
+        }
+    }
+
+    // Skirmish and the missions start through this message (exe+0x1DF4470); log the LevelSetup it
+    // carries at +0x30 (Name +0, InclusionOptions +8 as {Criterion, Value} pairs with the count at
+    // ptr-4, DifficultyIndex +0x10, StartPoint +0x18), to rebuild the same start when hosting.
+    if (typeName == "ClientStartSingleplayerMessageBase")
+    {
+        const uint8_t* setup = reinterpret_cast<const uint8_t*>(message) + 0x30;
+        const char* name = *reinterpret_cast<const char* const*>(setup);
+        const LevelSetupOptions* options = *reinterpret_cast<const LevelSetupOptions* const*>(setup + 8);
+        uint32_t count = options ? *reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(options) - 4) : 0;
+        const char* startPoint = *reinterpret_cast<const char* const*>(setup + 0x18);
+        std::ostringstream opts;
+        for (uint32_t i = 0; i < count && i < 32; ++i)
+        {
+            opts << (i ? ", " : "") << (options[i].Criterion ? options[i].Criterion : "?") << "="
+                 << (options[i].Value ? options[i].Value : "?");
+        }
+        KYBER_LOG(LogLevel::Info, "[Diag] Singleplayer start: level '" << (name ? name : "") << "', options {" << opts.str()
+                                      << "}, difficulty " << *reinterpret_cast<const uint32_t*>(setup + 0x10)
+                                      << ", startpoint '" << (startPoint ? startPoint : "") << "'");
     }
 
     if (typeName == "NetworkCreatePlayerMessage")

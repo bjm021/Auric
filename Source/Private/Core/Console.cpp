@@ -314,16 +314,16 @@ void ListModesCommand(ConsoleContext& cc)
 
 void LoadLevelCommand(ConsoleContext& cc)
 {
-    auto stream = cc.stream();
-    std::string levelPath;
-    std::string gamemode;
-    stream >> levelPath >> gamemode;
-    levelPath = ResolveLevelPath(levelPath);
-    if (levelPath.empty() || gamemode.empty())
+    std::vector<std::string> args = ConsoleArgs(cc);
+    if (args.size() < 2)
     {
-        KYBER_LOG(LogLevel::Warning, "Usage: Auric.LoadLevel <Level> <GameMode>, e.g. Auric.LoadLevel Clouds_01 WalkerAssault");
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.LoadLevel <Level> <GameMode> [StartPoint] [Difficulty], e.g. Auric.LoadLevel Clouds_01 WalkerAssault");
         return;
     }
+    std::string levelPath = ResolveLevelPath(args[0]);
+    std::string gamemode = args[1];
+    std::string startPoint = args.size() > 2 ? args[2] : "";
+    int difficulty = args.size() > 3 ? atoi(args[3].c_str()) : -1;
     if (!CheckMode(gamemode, gamemode))
     {
         return;
@@ -331,11 +331,11 @@ void LoadLevelCommand(ConsoleContext& cc)
 
     if (g_program->m_server->m_running)
     {
-        g_program->m_server->LoadLevel(levelPath.c_str(), gamemode.c_str(), "");
+        g_program->m_server->LoadLevel(levelPath.c_str(), gamemode.c_str(), startPoint.c_str(), difficulty);
     }
     else
     {
-        g_program->m_server->Start(levelPath.c_str(), gamemode.c_str(), 40, SocketSpawnInfo(false, "", ""));
+        g_program->m_server->Start(levelPath.c_str(), gamemode.c_str(), 40, SocketSpawnInfo(false, "", ""), startPoint.c_str());
     }
 }
 
@@ -368,7 +368,7 @@ Console::Console()
 
     RegisterConsoleCommand(&ExtentDebug, "ExtentDebug", "");
     RegisterConsoleCommand(&IncreaseChargeAmount, "IncreaseCharges", "<Player> <NumCharges>");
-    RegisterConsoleCommand(&LoadLevelCommand, "LoadLevel", "<Level> <GameMode>");
+    RegisterConsoleCommand(&LoadLevelCommand, "LoadLevel", "<Level> <GameMode> [StartPoint] [Difficulty]");
     RegisterConsoleCommand(&EndLevelCommand, "EndLevel", "Complete the current level (triggers map rotation)");
     RegisterConsoleCommand(&AddMapCommand, "AddMap", "<Level> <GameMode>: append to the map rotation");
     RegisterConsoleCommand(&RemoveMapCommand, "RemoveMap", "<Number>: remove from the map rotation");
