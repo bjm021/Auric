@@ -18,9 +18,13 @@
 
 #include <Windows.h>
 #include <cstdio>
+#include <algorithm>
 #include <chrono>
+#include <iomanip>
 #include <mutex>
+#include <sstream>
 #include <thread>
+#include <unordered_map>
 
 #define OFFSET_GET_SETTINGS_OBJECT HOOK_OFFSET(0x140202590)
 // MessageManagerImpl::dispatchMessage(impl, Message*): called per message by the queue pump
@@ -194,6 +198,30 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
     {
         s_announced = true;
         KYBER_LOG(LogLevel::Info, "MessageManager dispatch hook active (first message: " << typeName << ")");
+    }
+
+    // Diagnostics: the reason fields of "back to the menu" messages are not reflected, so dump the
+    // first few of each as hex (size from the TypeInfoData, +0xA). Enums: UIExitToMenuReason
+    // (2 ConnectionLost, 3 DisconnectedFromServer, 7 ServerError, 15 NoneKnown) and ExitToMenuReason
+    // (2 DisconnectedFromServer, 3 UnableToConnectToServer, 6 MissingContent, 21 WantToConnectToOnline).
+    if (typeName == "UIExitToMenuReasonMessage" || typeName == "ClientReturnToMenuMessage" ||
+        typeName == "ClientDisconnectedMessage" || typeName == "NetworkDisconnectedMessage")
+    {
+        static std::mutex s_dumpMutex;
+        static std::unordered_map<std::string, int> s_dumped;
+        std::lock_guard<std::mutex> lock(s_dumpMutex);
+        if (s_dumped[typeName]++ < 3)
+        {
+            size_t size = *reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(type->typeInfoData) + 0xA);
+            size = (std::min)((std::max)(size, size_t(0x18)), size_t(0x80));
+            const uint8_t* bytes = reinterpret_cast<const uint8_t*>(message);
+            std::ostringstream hex;
+            for (size_t i = 0; i < size; ++i)
+            {
+                hex << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(bytes[i]) << ((i % 8 == 7) ? "  " : " ");
+            }
+            KYBER_LOG(LogLevel::Info, "[Diag] " << typeName << " (" << size << " bytes): " << hex.str());
+        }
     }
 
     if (typeName == "NetworkCreatePlayerMessage")
