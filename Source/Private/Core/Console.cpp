@@ -273,6 +273,34 @@ void ListLevelsCommand(ConsoleContext& cc)
     }
 }
 
+// Join a server hosted with Auric. Kyber's launcher did this through its API; the client hooks
+// (ClientChangeStateHk keeps ServerIp while m_joining, ClientInitNetworkHk installs the Auric
+// socket manager when ServerIp is set) are still in place.
+void JoinCommand(ConsoleContext& cc)
+{
+    std::vector<std::string> args = ConsoleArgs(cc);
+    if (args.empty())
+    {
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.Join <IP>[:Port], e.g. Auric.Join 127.0.0.1 (port defaults to 25200)");
+        return;
+    }
+    if (g_program->m_server->m_running)
+    {
+        KYBER_LOG(LogLevel::Warning, "Join: this game is hosting; join from another game");
+        return;
+    }
+    std::string address = args[0];
+    if (address.find(':') == std::string::npos)
+    {
+        address += ":25200";
+    }
+    KYBER_LOG(LogLevel::Info, "Joining " << address);
+    g_program->m_server->m_socketSpawnInfo = SocketSpawnInfo(false, "", "");
+    SetEngineString(Settings<ClientSettings>("Client")->ServerIp, address.c_str());
+    g_program->m_joining = true;
+    g_program->m_client->ChangeState(ClientState_Startup);
+}
+
 void ListModesCommand(ConsoleContext& cc)
 {
     size_t count;
@@ -348,6 +376,7 @@ Console::Console()
     RegisterConsoleCommand(&ListMapsCommand, "ListMaps", "Show the map rotation");
     RegisterConsoleCommand(&ListLevelsCommand, "ListLevels", "Show the level short names");
     RegisterConsoleCommand(&ListModesCommand, "ListModes", "Show the game mode names");
+    RegisterConsoleCommand(&JoinCommand, "Join", "<IP>[:Port]: join a server hosted with Auric");
     RegisterConsoleCommand(&SetTeamCommand, "SetTeam", "<Player> <Team>");
     RegisterConsoleCommand(&PrintPlayerManagers, "PrintPlayerManagers", "");
     RegisterConsoleCommand(&TeleportCommand, "Teleport", "<player> <x> <y> <z>");
