@@ -25,6 +25,9 @@
 #define OFFSET_CREATESERVERBACKEND HOOK_OFFSET(0x140F5FB80)
 #define OFFSET_APPLY_SETTINGS HOOK_OFFSET(0x1402012B0)
 #define OFFSET_SERVERUPDATEGAME HOOK_OFFSET(0x140A5DDB0)
+// Server inactivity check (this, deltaTime): kicks players idle longer than the WSGameSettings
+// NoInteractivity* timeouts. Void; all its early exits jump straight to the epilogue.
+#define OFFSET_SERVER_IDLECHECK HOOK_OFFSET(0x1411CA780)
 
 namespace Kyber
 {
@@ -204,6 +207,22 @@ __int64 CreateServerBackendHk(BackendType backendType, __int64 serverArena, __in
     return trampoline(newBackendType, serverArena, configuration);
 }
 
+// Overriding the timeouts alone is not enough: the engine re-applies the data values mid-match
+// (seen when a map section streams in), and a check running in that window kicked an idle joiner
+// 150 ms later. While hosting, the check is skipped entirely.
+void ServerIdleCheckHk(void* inst, float deltaTime)
+{
+    static const auto trampoline = HookManager::Call(ServerIdleCheckHk);
+    // The menu's own server runs this check every tick, also in the window right after injection
+    // where the hooks are live but Program has not created m_server yet (crashed both games once).
+    Server* server = g_program ? g_program->m_server : nullptr;
+    if (server != nullptr && server->m_running)
+    {
+        return;
+    }
+    trampoline(inst, deltaTime);
+}
+
 void ServerUpdateGameHk(void* inst, const void* params)
 {
     static const auto trampoline = HookManager::Call(ServerUpdateGameHk);
@@ -232,6 +251,7 @@ HookTemplate server_hook_offsets[] = {
     //{ OFFSET_APPLY_SETTINGS, SettingsManagerApplyHk },
     { OFFSET_CREATESERVERBACKEND, CreateServerBackendHk },
     { OFFSET_SERVERUPDATEGAME, ServerUpdateGameHk},
+    { OFFSET_SERVER_IDLECHECK, ServerIdleCheckHk },
 };
 
 void Server::InitializeGameHooks()
