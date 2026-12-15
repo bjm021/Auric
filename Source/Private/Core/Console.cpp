@@ -2,13 +2,18 @@
 
 #include <Core/Console.h>
 #include <Core/Program.h>
+#include <Core/Levels.h>
 
 #include <Hook/Func.h>
 #include <Hook/HookManager.h>
 #include <Base/Log.h>
 
-#include <string>
+#include <cstdlib>
 #include <iostream>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <vector>
 
 namespace Kyber
 {
@@ -139,12 +144,162 @@ void EndLevelCommand(ConsoleContext& cc)
     g_program->m_server->m_endLevelRequested = true;
 }
 
+// Console output goes to the Auric log window: ConsoleContext::operator<< does not reach the game.
+// Arguments are read only when present (rawArguments may be null for a bare command).
+static std::vector<std::string> ConsoleArgs(ConsoleContext& cc)
+{
+    std::vector<std::string> args;
+    if (cc.rawArguments == nullptr)
+    {
+        return args;
+    }
+    std::istringstream stream(cc.rawArguments);
+    std::string token;
+    while (stream >> token)
+    {
+        args.push_back(token);
+    }
+    return args;
+}
+
+// A misspelled mode loads the level without its game mode, so refuse it instead.
+static bool CheckMode(const std::string& name, std::string& out)
+{
+    if (ResolveMode(name, out))
+    {
+        return true;
+    }
+    KYBER_LOG(LogLevel::Warning, "Unknown game mode '" << name << "' (Auric.ListModes shows the valid ones)");
+    return false;
+}
+
+static void LogMapList()
+{
+    Server* server = g_program->m_server;
+    std::lock_guard<std::mutex> lock(server->m_mapListMutex);
+    if (server->m_mapList.empty())
+    {
+        KYBER_LOG(LogLevel::Info, "Map rotation is empty: a finished round replays the current map");
+        return;
+    }
+    KYBER_LOG(LogLevel::Info, "Map rotation (" << server->m_mapList.size() << ", loops):");
+    for (size_t i = 0; i < server->m_mapList.size(); ++i)
+    {
+        const Server::MapEntry& e = server->m_mapList[i];
+        KYBER_LOG(LogLevel::Info, "  " << (i + 1) << ". " << e.level << " (" << e.mode << ")" << (i == server->m_mapIndex ? "  <- playing" : ""));
+    }
+}
+
+void AddMapCommand(ConsoleContext& cc)
+{
+    std::vector<std::string> args = ConsoleArgs(cc);
+    if (args.size() < 2)
+    {
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.AddMap <Level> <GameMode>, e.g. Auric.AddMap Clouds_01 WalkerAssault (Auric.ListLevels shows the levels)");
+        return;
+    }
+    Server::MapEntry entry{ ResolveLevelPath(args[0]), "" };
+    if (!CheckMode(args[1], entry.mode))
+    {
+        return;
+    }
+    Server* server = g_program->m_server;
+    size_t count;
+    {
+        std::lock_guard<std::mutex> lock(server->m_mapListMutex);
+        server->m_mapList.push_back(entry);
+        count = server->m_mapList.size();
+    }
+    KYBER_LOG(LogLevel::Info, "Added map " << count << ": " << entry.level << " (" << entry.mode << ")");
+}
+
+void RemoveMapCommand(ConsoleContext& cc)
+{
+    std::vector<std::string> args = ConsoleArgs(cc);
+    Server* server = g_program->m_server;
+    size_t number = 0;
+    if (!args.empty())
+    {
+        number = strtoul(args[0].c_str(), nullptr, 10);
+    }
+    std::lock_guard<std::mutex> lock(server->m_mapListMutex);
+    if (number < 1 || number > server->m_mapList.size())
+    {
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.RemoveMap <Number>, 1 to " << server->m_mapList.size() << " (Auric.ListMaps shows them)");
+        return;
+    }
+    size_t index = number - 1;
+    KYBER_LOG(LogLevel::Info, "Removed map " << number << ": " << server->m_mapList[index].level);
+    server->m_mapList.erase(server->m_mapList.begin() + index);
+    // Keep pointing at the playing entry; if that one was removed, the next round picks up
+    // from the current level's position in the list (or starts over).
+    if (server->m_mapIndex != SIZE_MAX)
+    {
+        if (index < server->m_mapIndex)
+        {
+            --server->m_mapIndex;
+        }
+        else if (index == server->m_mapIndex)
+        {
+            server->m_mapIndex = SIZE_MAX;
+        }
+    }
+}
+
+void ClearMapsCommand(ConsoleContext& cc)
+{
+    Server* server = g_program->m_server;
+    {
+        std::lock_guard<std::mutex> lock(server->m_mapListMutex);
+        server->m_mapList.clear();
+        server->m_mapIndex = SIZE_MAX;
+    }
+    KYBER_LOG(LogLevel::Info, "Map rotation cleared");
+}
+
+void ListMapsCommand(ConsoleContext& cc)
+{
+    LogMapList();
+}
+
+void ListLevelsCommand(ConsoleContext& cc)
+{
+    size_t count;
+    const LevelInfo* levels = GetKnownLevels(count);
+    KYBER_LOG(LogLevel::Info, "Levels (short name, planet, pack):");
+    for (size_t i = 0; i < count; ++i)
+    {
+        KYBER_LOG(LogLevel::Info, "  " << levels[i].shortName << "  " << levels[i].planet << "  [" << levels[i].pack << "]");
+    }
+}
+
+void ListModesCommand(ConsoleContext& cc)
+{
+    size_t count;
+    const ModeInfo* modes = GetKnownModes(count);
+    KYBER_LOG(LogLevel::Info, "Game modes (id, menu name; ? = not confirmed yet):");
+    for (size_t i = 0; i < count; ++i)
+    {
+        KYBER_LOG(LogLevel::Info, "  " << modes[i].id << "  " << modes[i].menuName);
+    }
+}
+
 void LoadLevelCommand(ConsoleContext& cc)
 {
     auto stream = cc.stream();
     std::string levelPath;
     std::string gamemode;
     stream >> levelPath >> gamemode;
+    levelPath = ResolveLevelPath(levelPath);
+    if (levelPath.empty() || gamemode.empty())
+    {
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.LoadLevel <Level> <GameMode>, e.g. Auric.LoadLevel Clouds_01 WalkerAssault");
+        return;
+    }
+    if (!CheckMode(gamemode, gamemode))
+    {
+        return;
+    }
 
     if (g_program->m_server->m_running)
     {
@@ -185,8 +340,14 @@ Console::Console()
 
     RegisterConsoleCommand(&ExtentDebug, "ExtentDebug", "");
     RegisterConsoleCommand(&IncreaseChargeAmount, "IncreaseCharges", "<Player> <NumCharges>");
-    RegisterConsoleCommand(&LoadLevelCommand, "LoadLevel", "<LevelPath> <GameMode>");
+    RegisterConsoleCommand(&LoadLevelCommand, "LoadLevel", "<Level> <GameMode>");
     RegisterConsoleCommand(&EndLevelCommand, "EndLevel", "Complete the current level (triggers map rotation)");
+    RegisterConsoleCommand(&AddMapCommand, "AddMap", "<Level> <GameMode>: append to the map rotation");
+    RegisterConsoleCommand(&RemoveMapCommand, "RemoveMap", "<Number>: remove from the map rotation");
+    RegisterConsoleCommand(&ClearMapsCommand, "ClearMaps", "Empty the map rotation");
+    RegisterConsoleCommand(&ListMapsCommand, "ListMaps", "Show the map rotation");
+    RegisterConsoleCommand(&ListLevelsCommand, "ListLevels", "Show the level short names");
+    RegisterConsoleCommand(&ListModesCommand, "ListModes", "Show the game mode names");
     RegisterConsoleCommand(&SetTeamCommand, "SetTeam", "<Player> <Team>");
     RegisterConsoleCommand(&PrintPlayerManagers, "PrintPlayerManagers", "");
     RegisterConsoleCommand(&TeleportCommand, "Teleport", "<player> <x> <y> <z>");

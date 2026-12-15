@@ -210,26 +210,23 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
         KYBER_LOG(LogLevel::Info, "Game ended, moving to next level");
 
         Server* server = g_program->m_server;
-        auto& mapList = server->m_mapList;
         GameSettings* gameSettings = Settings<GameSettings>("Game");
 
         // @TODO Research Game's Actual Map Rotation Implementation
         NextLevelInfo nextLevel;
 
-        if (!mapList.empty())
+        Server::MapEntry map;
+        size_t mapIndex = 0, mapCount = 0;
+        if (server->NextMapInRotation(map, mapIndex, mapCount))
         {
-            MapRotation* map = mapList.front();
-
-            SetEngineString(gameSettings->Level, map->Level);
-            std::string gameModeStr = "GameMode=" + std::string(map->GameMode);
+            SetEngineString(gameSettings->Level, map.level.c_str());
+            std::string gameModeStr = "GameMode=" + map.mode;
             SetEngineString(gameSettings->DefaultLayerInclusion, gameModeStr.c_str());
-            server->m_currentLevel = map->Level;
-            server->m_currentMode = map->GameMode;
+            server->m_currentLevel = map.level;
+            server->m_currentMode = map.mode;
             nextLevel.level = server->m_currentLevel.c_str();
             nextLevel.gameMode = server->m_currentMode.c_str();
-
-            delete map;
-            mapList.erase(mapList.begin());
+            KYBER_LOG(LogLevel::Info, "Rotation " << (mapIndex + 1) << "/" << mapCount << ": " << map.level << " (" << map.mode << ")");
         }
         else
         {

@@ -51,6 +51,8 @@ void Server::Start(const char* level, const char* mode, int maxPlayers, SocketSp
         Stop();
     }
 
+    KYBER_LOG(LogLevel::Info, "[Server] Starting on '" << level << "' with mode '" << mode << "', " << maxPlayers << " players per team");
+
     EnableGameHooks();
 
     ClientLobbyInformation* clientLobby = ClientLobbyInformation::Get();
@@ -104,6 +106,45 @@ void Server::LoadLevel(const char* level, const char* mode, const char* startpoi
     m_currentLevel = level;
     m_currentMode = mode ? mode : "";
     ServerLoadLevelMessage_post(&levelSetup, true, true);
+}
+
+bool Server::NextMapInRotation(MapEntry& out, size_t& index, size_t& count)
+{
+    std::lock_guard<std::mutex> lock(m_mapListMutex);
+    if (m_mapList.empty())
+    {
+        return false;
+    }
+
+    auto isCurrent = [this](const MapEntry& e) {
+        return _stricmp(e.level.c_str(), m_currentLevel.c_str()) == 0 && _stricmp(e.mode.c_str(), m_currentMode.c_str()) == 0;
+    };
+
+    // Continue after the entry that is playing. The index alone could be stale (the list was
+    // edited, or a level was loaded by hand), so it has to match what is actually running.
+    size_t next = 0;
+    if (m_mapIndex < m_mapList.size() && isCurrent(m_mapList[m_mapIndex]))
+    {
+        next = m_mapIndex + 1;
+    }
+    else
+    {
+        for (size_t i = 0; i < m_mapList.size(); ++i)
+        {
+            if (isCurrent(m_mapList[i]))
+            {
+                next = i + 1;
+                break;
+            }
+        }
+    }
+    next %= m_mapList.size();
+
+    m_mapIndex = next;
+    out = m_mapList[next];
+    index = next;
+    count = m_mapList.size();
+    return true;
 }
 
 __int64 ServerCtorHk(__int64 inst, ServerSpawnInfo& info, SocketManager* socketManager)

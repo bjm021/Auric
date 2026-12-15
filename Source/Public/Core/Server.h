@@ -8,7 +8,9 @@
 
 #include <Windows.h>
 #include <atomic>
+#include <mutex>
 #include <string>
+#include <vector>
 
 namespace Kyber
 {
@@ -31,7 +33,20 @@ public:
     SocketManager* m_socketManager;
     SocketSpawnInfo m_socketSpawnInfo;
 
-    std::vector<MapRotation*> m_mapList;
+    // Map rotation, filled with Auric.AddMap. It loops: after the last entry comes the first.
+    // Written from the console, read on the server thread at round end: guard with the mutex.
+    struct MapEntry
+    {
+        std::string level;
+        std::string mode;
+    };
+    std::vector<MapEntry> m_mapList;
+    size_t m_mapIndex = SIZE_MAX; // entry playing now; SIZE_MAX = not started from the list
+    std::mutex m_mapListMutex;
+
+    // Picks the entry after the one playing now (the first if the current level is not in the
+    // list) and makes it current. False if the list is empty.
+    bool NextMapInRotation(MapEntry& out, size_t& index, size_t& count);
 
     // What the server is playing. Tracked here because the engine resets GameSettings.Level
     // (back to the frontend level) after a level has started loading.

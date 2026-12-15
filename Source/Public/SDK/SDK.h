@@ -274,14 +274,6 @@ public:
     const char* gameMode;
 };
 
-struct MapRotation
-{
-public:
-    const char* Level;
-    const char* GameMode;
-    const char* Name;
-};
-
 class NetworkCreateJoiningPlayerMessage
 {
 public:
