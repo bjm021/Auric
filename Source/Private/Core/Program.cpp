@@ -22,7 +22,10 @@
 #include <thread>
 
 #define OFFSET_GET_SETTINGS_OBJECT HOOK_OFFSET(0x140202590)
-#define OFFSET_MESSAGEMANAGERDISPATCHMESSAGE HOOK_OFFSET(0x1432FF6E0)
+// MessageManagerImpl::dispatchMessage(impl, Message*): called per message by the queue pump
+// (exe+0x1A52B0) and by the immediate-send thunk MessageManager::executeMessage (exe+0x1A5290).
+// The old value 0x1432FF6E0 lies outside the 1.0.16.9045 image, so the hook never installed.
+#define OFFSET_MESSAGEMANAGERDISPATCHMESSAGE HOOK_OFFSET(0x1401A4FE0)
 #define OFFSET_SETTINGS_CTR HOOK_OFFSET(0x1402024E0)
 
 Kyber::Program* g_program;
@@ -125,9 +128,19 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
 
     std::string typeName = type->getName();
 
+    static bool s_announced = false;
+    if (!s_announced)
+    {
+        s_announced = true;
+        KYBER_LOG(LogLevel::Info, "MessageManager dispatch hook active (first message: " << typeName << ")");
+    }
+
     if (typeName == "NetworkCreatePlayerMessage")
     {
+        // Layout verified on 1.0.16.9045: size 0x58, fb::String name at +0x48, bool at +0x50.
         NetworkCreateJoiningPlayerMessage* msg = (NetworkCreateJoiningPlayerMessage*)message;
+        KYBER_LOG(LogLevel::Info, "NetworkCreatePlayerMessage for '" << (msg->playerName ? msg->playerName : "")
+                                      << "' isSpectator=" << static_cast<int>(msg->isSpectator) << " -> 0");
         msg->isSpectator = false;
     }
 
@@ -135,7 +148,8 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
     {
         KYBER_LOG(LogLevel::Info, "Game ended, moving to next level");
 
-        auto& mapList = g_program->m_server->m_mapList;
+        Server* server = g_program->m_server;
+        auto& mapList = server->m_mapList;
         GameSettings* gameSettings = Settings<GameSettings>("Game");
 
         // @TODO Research Game's Actual Map Rotation Implementation
@@ -145,20 +159,24 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
         {
             MapRotation* map = mapList.front();
 
-            nextLevel.level = map->Level;
-            nextLevel.gameMode = map->GameMode;
-
             SetEngineString(gameSettings->Level, map->Level);
             std::string gameModeStr = "GameMode=" + std::string(map->GameMode);
             SetEngineString(gameSettings->DefaultLayerInclusion, gameModeStr.c_str());
+            server->m_currentLevel = map->Level;
+            server->m_currentMode = map->GameMode;
+            nextLevel.level = server->m_currentLevel.c_str();
+            nextLevel.gameMode = server->m_currentMode.c_str();
 
             delete map;
             mapList.erase(mapList.begin());
         }
         else
         {
-            nextLevel.level = gameSettings->Level;
-            nextLevel.gameMode = strchr(gameSettings->DefaultLayerInclusion, '=') + 1;
+            // No rotation configured: replay the current level. LoadNextLevel copies both strings.
+            // (GameSettings.Level is not usable here: the engine has reset it to the frontend.)
+            nextLevel.level = server->m_currentLevel.c_str();
+            nextLevel.gameMode = server->m_currentMode.c_str();
+            KYBER_LOG(LogLevel::Info, "Map list empty, reloading " << nextLevel.level << " (" << nextLevel.gameMode << ")");
         }
         ServerMapSequencer_LoadNextLevel(nextLevel);
     }

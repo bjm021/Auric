@@ -9,6 +9,10 @@ namespace Kyber
 {
 
 TL_DECLARE_FUNC(0x1412716D0, void, ServerMapSequencer_LoadNextLevel, NextLevelInfo a1);
+// ServerLevelControlEntity's handler for its level-complete event (reached from its onEvent, exe+0xAD2F40,
+// event hash 0x56203A8A). Sends NetworkMetricsLevelCompleteMessage to clients, then executes
+// ServerLevelCompletedMessage locally. Does not use 'self'. Call on the server thread.
+TL_DECLARE_FUNC(0x140ADA130, void, ServerLevelControlEntity_CompleteLevel, void* self);
 TL_DECLARE_FUNC(0x1402025A0, __int64, Settings_LookupObject, __int64 inst, __int64 typeInfo);
 
 TL_DECLARE_FUNC(0x141DF1C20, void, LevelSetup_ctor, LevelSetup* levelSetup);

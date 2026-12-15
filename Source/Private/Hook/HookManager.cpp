@@ -2,6 +2,7 @@
 // Adapted from ReShade.
 
 #include <Hook/HookManager.h>
+#include <Base/Log.h>
 #include <Utilities/ErrorUtils.h>
 #include <Utilities/PlatformUtils.h>
 
@@ -28,7 +29,12 @@ void HookManager::CreateHook(Hook::Address target, LPVOID replacement)
     hook.target = target;
     hook.trampoline = target;
     hook.replacement = replacement;
-    hook.install();
+    const Hook::Status status = hook.install();
+    if (status != Hook::Status::success)
+    {
+        // A stale offset fails here (e.g. MinHook NOT_EXECUTABLE) and would otherwise go unnoticed.
+        KYBER_LOG(LogLevel::Warning, "Failed to install hook at " << target << " (MinHook status " << static_cast<int>(status) << ")");
+    }
     hooks.push_back(hook);
 }
 void HookManager::CreateHook(LPCSTR lpPattern, LPCSTR lpMask, LPVOID replacement)

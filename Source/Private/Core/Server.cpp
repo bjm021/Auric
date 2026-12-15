@@ -64,6 +64,8 @@ void Server::Start(const char* level, const char* mode, int maxPlayers, SocketSp
 
     info.serverMode = "SERVER";
     m_socketSpawnInfo = info;
+    m_currentLevel = level;
+    m_currentMode = mode;
 
     g_program->m_client->ChangeState(ClientState_Startup);
 
@@ -90,6 +92,8 @@ void Server::LoadLevel(const char* level, const char* mode, const char* startpoi
 {
     LevelSetup levelSetup;
     InitLevelSetup(&levelSetup, level, mode, startpoint);
+    m_currentLevel = level;
+    m_currentMode = mode ? mode : "";
     ServerLoadLevelMessage_post(&levelSetup, true, true);
 }
 
@@ -147,6 +151,13 @@ void ServerUpdateGameHk(void* inst, const void* params)
 {
     static const auto trampoline = HookManager::Call(ServerUpdateGameHk);
     trampoline(inst, params);
+
+    Server* server = g_program->m_server;
+    if (server != nullptr && server->m_endLevelRequested.exchange(false))
+    {
+        KYBER_LOG(LogLevel::Info, "[Server] Completing level on request");
+        ServerLevelControlEntity_CompleteLevel(nullptr);
+    }
 
     if (g_program->m_entityManager != nullptr)
     {

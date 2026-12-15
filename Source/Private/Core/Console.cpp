@@ -127,6 +127,18 @@ void TestCommand(ConsoleContext& cc)
     g_program->m_server->Start("XP2/Levels/Clouds/Clouds_01/Clouds_01", "WalkerAssault", 40, SocketSpawnInfo(false, "", ""));
 }
 
+void EndLevelCommand(ConsoleContext& cc)
+{
+    if (!g_program->m_server->m_running)
+    {
+        KYBER_LOG(LogLevel::Warning, "EndLevel: no server running");
+        return;
+    }
+    // Ends the round the way the game mode does at round end (ServerLevelCompletedMessage),
+    // which exercises the map rotation in MessageManagerDispatchMessageHk.
+    g_program->m_server->m_endLevelRequested = true;
+}
+
 void LoadLevelCommand(ConsoleContext& cc)
 {
     auto stream = cc.stream();
@@ -174,6 +186,7 @@ Console::Console()
     RegisterConsoleCommand(&ExtentDebug, "ExtentDebug", "");
     RegisterConsoleCommand(&IncreaseChargeAmount, "IncreaseCharges", "<Player> <NumCharges>");
     RegisterConsoleCommand(&LoadLevelCommand, "LoadLevel", "<LevelPath> <GameMode>");
+    RegisterConsoleCommand(&EndLevelCommand, "EndLevel", "Complete the current level (triggers map rotation)");
     RegisterConsoleCommand(&SetTeamCommand, "SetTeam", "<Player> <Team>");
     RegisterConsoleCommand(&PrintPlayerManagers, "PrintPlayerManagers", "");
     RegisterConsoleCommand(&TeleportCommand, "Teleport", "<player> <x> <y> <z>");

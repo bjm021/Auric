@@ -7,6 +7,7 @@
 #include <SDK/TypeInfo.h>
 
 #include <Windows.h>
+#include <atomic>
 #include <string>
 
 namespace Kyber
@@ -32,7 +33,15 @@ public:
 
     std::vector<MapRotation*> m_mapList;
 
+    // What the server is playing. Tracked here because the engine resets GameSettings.Level
+    // (back to the frontend level) after a level has started loading.
+    std::string m_currentLevel;
+    std::string m_currentMode;
+
     bool m_running;
     bool m_hooksRemoved;
+
+    // Set from the console thread; consumed on the server thread in ServerUpdateGameHk.
+    std::atomic<bool> m_endLevelRequested{ false };
 };
 } // namespace Kyber
