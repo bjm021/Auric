@@ -8,7 +8,10 @@
 #include <Hook/HookManager.h>
 #include <Base/Log.h>
 
+#include <Windows.h>
+
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <mutex>
 #include <sstream>
@@ -60,6 +63,228 @@ void Console::UnregisterCommand(const char* name)
         it = methods.erase(it);
         return;
     }
+}
+
+static std::vector<std::string> ConsoleArgs(ConsoleContext& cc);
+
+// --- Physics ray queries (navmesh sampling) -------------------------------------------------------
+// exe+0xA020D0 is the engine's general ray/sweep query; 21 callers ("RaycastEntity",
+// "VaultComponent::rayCast", "BulletEntity updateTransformSync", ...). Arguments as used by
+// "ServerVehicleProjectileEntity::alignWithGround" (exe+0x12C6430): world = *(exe+0x2C16690)
+// (server physics world), ident, 0, &from, &to (Vec4), hit array (0x40 each), 5, 8, 4, exclusion
+// list {begin,end} (empty), radius 0 (thin ray). Returns the number of hits.
+struct alignas(16) PhysicsRayHit
+{
+    float position[4]; // 0x00
+    float normal[4];   // 0x10
+    int32_t id;        // 0x20 (-1 = empty)
+    int32_t unk24;     // 0x24
+    int64_t unk28;     // 0x28
+    int32_t unk30;     // 0x30
+    int32_t pad[3];    // 0x34
+};
+static_assert(sizeof(PhysicsRayHit) == 0x40, "RayCastHit is 0x40 bytes");
+
+struct PhysicsExclusionList
+{
+    void** begin;
+    void** end;
+};
+
+TL_DECLARE_FUNC(0x140A020D0, int, PhysicsRayQuery, void* world, const char* ident, int mode, const float* from,
+                const float* to, PhysicsRayHit* hits, int a7, int a8, int a9, PhysicsExclusionList* exclusions, float radius);
+
+static void** const kServerPhysicsWorld = reinterpret_cast<void**>(0x142C16690);
+
+// Returns the hit count, or -1 if there is no world or the call faulted (logged by the caller).
+static int RawRayQuery(const float* from, const float* to, PhysicsRayHit* hits, int maxHits)
+{
+    void* world = *kServerPhysicsWorld;
+    if (world == nullptr)
+    {
+        return -1;
+    }
+    void* none[1] = { nullptr };
+    PhysicsExclusionList exclusions{ none, none };
+    for (int i = 0; i < maxHits; ++i)
+    {
+        PhysicsRayHit& h = hits[i];
+        memset(&h, 0, sizeof(h));
+        h.id = -1;
+        h.unk28 = -1;
+    }
+    __try
+    {
+        return PhysicsRayQuery(world, "Auric::navSample", 0, from, to, hits, 5, 8, maxHits, &exclusions, 0.f);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return -2;
+    }
+}
+
+// Auric.RayDown <x> <z> [top] [bottom]: vertical ray(s) through every surface of the column.
+void RayDownCommand(ConsoleContext& cc)
+{
+    std::vector<std::string> args = ConsoleArgs(cc);
+    if (args.size() < 2)
+    {
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.RayDown <x> <z> [top=3000] [bottom=-1000]");
+        return;
+    }
+    float x = (float)atof(args[0].c_str()), z = (float)atof(args[1].c_str());
+    float top = args.size() > 2 ? (float)atof(args[2].c_str()) : 3000.f;
+    float bottom = args.size() > 3 ? (float)atof(args[3].c_str()) : -1000.f;
+    KYBER_LOG(LogLevel::Info, "[RayDown] world=" << *kServerPhysicsWorld << " column x=" << x << " z=" << z);
+
+    float y = top;
+    for (int pass = 0; pass < 16 && y > bottom; ++pass)
+    {
+        alignas(16) float from[4] = { x, y, z, 0.f };
+        alignas(16) float to[4] = { x, bottom, z, 0.f };
+        PhysicsRayHit hits[4];
+        int n = RawRayQuery(from, to, hits, 4);
+        if (n < 0)
+        {
+            KYBER_LOG(LogLevel::Error, "[RayDown] query failed (" << n << ")");
+            return;
+        }
+        if (n == 0)
+        {
+            break;
+        }
+        float lowest = y;
+        for (int i = 0; i < n && i < 4; ++i)
+        {
+            const PhysicsRayHit& h = hits[i];
+            KYBER_LOG(LogLevel::Info, "[RayDown] pass " << pass << " hit " << i << ": y=" << h.position[1] << " pos=("
+                      << h.position[0] << "," << h.position[1] << "," << h.position[2] << ") normal=(" << h.normal[0] << ","
+                      << h.normal[1] << "," << h.normal[2] << ") id=" << h.id << " +24=" << h.unk24 << " +30=" << h.unk30);
+            if (h.position[1] < lowest)
+            {
+                lowest = h.position[1];
+            }
+        }
+        y = lowest - 0.05f; // continue just below the lowest surface found
+    }
+    KYBER_LOG(LogLevel::Info, "[RayDown] done");
+}
+
+// Auric.NavSample <x0> <z0> <x1> <z1> <step> <name> [top] [bottom]
+// Scans the rectangle on a grid of vertical rays and records every surface in each column
+// (repeating the ray just below each hit). Output: %TEMP%\navsample_<name>.bin
+//   header: "BNS1", float x0, z0, step, top, bottom, int32 nx, nz
+//   per column (x fastest): uint8 count, then count × { float y; int8 nx, ny, nz (normal × 127) }
+// Runs synchronously on the calling (game) thread: keep areas modest until the ray cost is known.
+void NavSampleCommand(ConsoleContext& cc)
+{
+    std::vector<std::string> args = ConsoleArgs(cc);
+    if (args.size() < 6)
+    {
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.NavSample <x0> <z0> <x1> <z1> <step> <name> [top=3000] [bottom=-1000]");
+        return;
+    }
+    float x0 = (float)atof(args[0].c_str()), z0 = (float)atof(args[1].c_str());
+    float x1 = (float)atof(args[2].c_str()), z1 = (float)atof(args[3].c_str());
+    float step = (float)atof(args[4].c_str());
+    std::string name = args[5];
+    float top = args.size() > 6 ? (float)atof(args[6].c_str()) : 3000.f;
+    float bottom = args.size() > 7 ? (float)atof(args[7].c_str()) : -1000.f;
+    if (step <= 0.01f || x1 <= x0 || z1 <= z0)
+    {
+        KYBER_LOG(LogLevel::Warning, "[NavSample] need x1>x0, z1>z0, step>0.01");
+        return;
+    }
+    int32_t nx = (int32_t)((x1 - x0) / step) + 1, nz = (int32_t)((z1 - z0) / step) + 1;
+
+    char tmp[MAX_PATH];
+    GetTempPathA(MAX_PATH, tmp);
+    std::string path = std::string(tmp) + "navsample_" + name + ".bin";
+    FILE* f = fopen(path.c_str(), "wb");
+    if (f == nullptr)
+    {
+        KYBER_LOG(LogLevel::Error, "[NavSample] cannot write " << path);
+        return;
+    }
+    fwrite("BNS1", 1, 4, f);
+    float hdr[5] = { x0, z0, step, top, bottom };
+    fwrite(hdr, sizeof(float), 5, f);
+    fwrite(&nx, 4, 1, f);
+    fwrite(&nz, 4, 1, f);
+
+    KYBER_LOG(LogLevel::Info, "[NavSample] " << nx << " x " << nz << " columns, step " << step << " -> " << path);
+    LARGE_INTEGER freq, t0, t1;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+    uint64_t rays = 0, surfaces = 0, maxLayers = 0;
+
+    struct Surface { float y; int8_t n[3]; };
+    for (int32_t iz = 0; iz < nz; ++iz)
+    {
+        for (int32_t ix = 0; ix < nx; ++ix)
+        {
+            float x = x0 + ix * step, z = z0 + iz * step;
+            Surface col[32];
+            uint8_t count = 0;
+            float y = top;
+            while (count < 32 && y > bottom)
+            {
+                alignas(16) float from[4] = { x, y, z, 0.f };
+                alignas(16) float to[4] = { x, bottom, z, 0.f };
+                PhysicsRayHit hits[4];
+                int n = RawRayQuery(from, to, hits, 4);
+                ++rays;
+                if (n < 0)
+                {
+                    KYBER_LOG(LogLevel::Error, "[NavSample] query failed (" << n << ") at " << x << "," << z);
+                    fclose(f);
+                    return;
+                }
+                if (n == 0)
+                {
+                    break;
+                }
+                float lowest = y;
+                for (int i = 0; i < n && i < 4 && count < 32; ++i)
+                {
+                    const PhysicsRayHit& h = hits[i];
+                    Surface& s = col[count++];
+                    s.y = h.position[1];
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        float c = h.normal[k] * 127.f;
+                        s.n[k] = (int8_t)(c > 127.f ? 127 : c < -127.f ? -127 : c);
+                    }
+                    if (h.position[1] < lowest)
+                    {
+                        lowest = h.position[1];
+                    }
+                }
+                if (lowest >= y)
+                {
+                    break; // no progress: stop this column
+                }
+                y = lowest - 0.05f;
+            }
+            fwrite(&count, 1, 1, f);
+            for (uint8_t i = 0; i < count; ++i)
+            {
+                fwrite(&col[i].y, 4, 1, f);
+                fwrite(col[i].n, 1, 3, f);
+            }
+            surfaces += count;
+            if (count > maxLayers)
+            {
+                maxLayers = count;
+            }
+        }
+    }
+    fclose(f);
+    QueryPerformanceCounter(&t1);
+    double sec = double(t1.QuadPart - t0.QuadPart) / double(freq.QuadPart);
+    KYBER_LOG(LogLevel::Info, "[NavSample] done: " << (uint64_t)nx * nz << " columns, " << rays << " rays, " << surfaces
+              << " surfaces (max " << maxLayers << " per column) in " << sec << " s = " << (rays ? sec * 1e6 / rays : 0)
+              << " us/ray");
 }
 
 void TeleportCommand(ConsoleContext& cc)
@@ -389,6 +614,8 @@ Console::Console()
     RegisterConsoleCommand(&SetTeamCommand, "SetTeam", "<Player> <Team>");
     RegisterConsoleCommand(&PrintPlayerManagers, "PrintPlayerManagers", "");
     RegisterConsoleCommand(&TeleportCommand, "Teleport", "<player> <x> <y> <z>");
+    RegisterConsoleCommand(&NavSampleCommand, "NavSample", "<x0> <z0> <x1> <z1> <step> <name>: scan surfaces on a grid to %TEMP%\\navsample_<name>.bin");
+    RegisterConsoleCommand(&RayDownCommand, "RayDown", "<x> <z> [top] [bottom]: list the surfaces below a point (physics ray)");
     RegisterConsoleCommand(&TestCommand, "Test", "");
 }
 
