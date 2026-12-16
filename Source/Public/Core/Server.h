@@ -79,7 +79,8 @@ public:
 
     // Idle kick (WSGameSettings.NoInteractivity*) is disabled while hosting and restored on Stop().
     void DisableIdleKick();
-    void EnforceIdleKickOff(); // per server tick: the level load re-applies the original values
+    void EnforceIdleKickOff();
+    void EnforceNetworkTimeouts(); // per server tick: the level load re-applies the original values
     void RestoreIdleKick();
     bool m_idleKickSaved = false;
     float m_savedIdleTimeout = 0.f;

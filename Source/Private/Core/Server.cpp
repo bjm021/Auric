@@ -275,6 +275,7 @@ void ServerUpdateGameHk(void* inst, const void* params)
     if (server != nullptr && server->m_running)
     {
         server->EnforceIdleKickOff();
+        server->EnforceNetworkTimeouts();
     }
     if (server != nullptr && server->m_endLevelRequested.exchange(false))
     {
@@ -354,6 +355,42 @@ void Server::DisableIdleKick()
     KYBER_LOG(LogLevel::Info, "[Server] Idle kick off (was " << m_savedIdleTimeout << "s / first spawn "
                                   << m_savedIdleTimeoutFirstSpawn << "s / private " << m_savedIdleTimeoutPrivate << "s)");
     EnforceIdleKickOff();
+    EnforceNetworkTimeouts();
+}
+
+// Pausing (options menu, Alt+Tab, display-mode switch, a dropped Remote Desktop session) stalls the
+// host's local client; after ~15 s its connection to its own server timed out ("NetworkDisconnected")
+// and the level reloaded. Raise the in-game connection timeouts on both sides. Offsets from the game's
+// reflection data (fieldinf): ClientSettings (TypeInfo exe+0x2FCBC10) IngameTimeout +0xE0;
+// ServerSettings (TypeInfo exe+0x2FBD7D0) TimeoutTime +0x38, IngameTimeout +0x84.
+void Server::EnforceNetworkTimeouts()
+{
+    constexpr float kLong = 3600.f; // one hour
+    struct Field
+    {
+        __int64 typeInfo;
+        int offset;
+        const char* name;
+    };
+    static const Field fields[] = {
+        { 0x142FCBC10, 0xE0, "Client.IngameTimeout" },
+        { 0x142FBD7D0, 0x38, "Server.TimeoutTime" },
+        { 0x142FBD7D0, 0x84, "Server.IngameTimeout" },
+    };
+    for (const Field& f : fields)
+    {
+        uint8_t* settings = g_program->LookupSettingsObject<uint8_t>(f.typeInfo);
+        if (settings == nullptr)
+        {
+            continue;
+        }
+        float* value = reinterpret_cast<float*>(settings + f.offset);
+        if (*value < kLong) // only raise (Server.TimeoutTime is already 9999 s)
+        {
+            KYBER_LOG(LogLevel::Debug, "[Server] " << f.name << " was " << *value << "s, setting " << kLong << "s");
+            *value = kLong;
+        }
+    }
 }
 
 // The idle check (exe+0x11CA780) caches this settings object and reads it every tick; a level load

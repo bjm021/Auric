@@ -10,6 +10,7 @@
 
 #include <Windows.h>
 
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -285,6 +286,304 @@ void NavSampleCommand(ConsoleContext& cc)
     KYBER_LOG(LogLevel::Info, "[NavSample] done: " << (uint64_t)nx * nz << " columns, " << rays << " rays, " << surfaces
               << " surfaces (max " << maxLayers << " per column) in " << sec << " s = " << (rays ? sec * 1e6 / rays : 0)
               << " us/ray");
+}
+
+// --- Local player position (marking navmesh problems) ---------------------------------------------
+// Where the soldier's position lives is found empirically: Auric.FindPos <x> <z> teleports the local
+// player there, Auric.FindPos (no args) then searches the character entity (and one pointer level
+// deeper) for those coordinates. Auric.Where / the F8 marker (Program.cpp) read it afterwards.
+static int g_posPtrOffset = -1;  // -1: position directly in the character entity
+static int g_posOffset = 0x600;  // offset of x (y, z follow); found with Auric.FindPos on 2026-12-16
+                                 // (ServerCharacterEntity + 0x600, feet height; mirrored at +0x720 ...)
+static int g_markerCount = 0;
+
+// The human host: first non-AI entry of m_players. (m_localPlayers is laid out wrongly in this SDK:
+// reading it crashed.)
+static ServerPlayer* FirstHumanPlayer(ServerPlayer** begin, size_t count)
+{
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (begin[i] != nullptr && !begin[i]->IsAI())
+        {
+            return begin[i];
+        }
+    }
+    return nullptr;
+}
+
+static ServerPlayer* GuardedFirstHuman(ServerPlayer** begin, size_t count)
+{
+    __try
+    {
+        return FirstHumanPlayer(begin, count);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return nullptr;
+    }
+}
+
+static ServerPlayer* LocalServerPlayer()
+{
+    ServerGameContext* ctx = ServerGameContext::Get();
+    if (ctx == nullptr || ctx->m_serverPlayerManager == nullptr)
+    {
+        return nullptr;
+    }
+    auto& players = ctx->m_serverPlayerManager->m_players;
+    size_t count = players.size();
+    if (count == 0 || count > 64)
+    {
+        return nullptr;
+    }
+    return GuardedFirstHuman(players.data(), count);
+}
+
+static bool ReadPosRaw(uint8_t* entity, int ptrOffset, int offset, float out[3])
+{
+    __try
+    {
+        uint8_t* base = entity;
+        if (ptrOffset >= 0)
+        {
+            base = *reinterpret_cast<uint8_t**>(entity + ptrOffset);
+        }
+        if (base == nullptr)
+        {
+            return false;
+        }
+        memcpy(out, base + offset, 12);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+// Returns false if there is no local soldier or the position offset is not known yet.
+bool GetLocalPlayerPosition(float out[3])
+{
+    if (g_posOffset < 0)
+    {
+        return false;
+    }
+    ServerPlayer* player = LocalServerPlayer();
+    if (player == nullptr)
+    {
+        return false;
+    }
+    uint8_t* character = reinterpret_cast<uint8_t*>(player->GetCharacterEntity());
+    return character != nullptr && ReadPosRaw(character, g_posPtrOffset, g_posOffset, out);
+}
+
+// F8 (Program.cpp main loop): numbered marker with the position in the log.
+void LogPositionMarker()
+{
+    float p[3];
+    ++g_markerCount;
+    if (GetLocalPlayerPosition(p))
+    {
+        KYBER_LOG(LogLevel::Info, "[Marker] #" << g_markerCount << " x=" << p[0] << " y=" << p[1] << " z=" << p[2]);
+    }
+    else
+    {
+        KYBER_LOG(LogLevel::Warning, "[Marker] #" << g_markerCount << " (no position: no soldier, or offset unknown - run Auric.FindPos)");
+    }
+}
+
+// Candidate (x, y, z) float triples: inside plausible map bounds and not near the origin.
+static int ScanTriples(uint8_t* base, int size, int* found, float (*vals)[3], int maxFound)
+{
+    int n = 0;
+    __try
+    {
+        for (int o = 0; o + 12 <= size && n < maxFound; o += 4)
+        {
+            float* f = reinterpret_cast<float*>(base + o);
+            if (!(fabsf(f[0]) < 8000.f && fabsf(f[2]) < 8000.f && f[1] > -500.f && f[1] < 3000.f))
+            {
+                continue;
+            }
+            if (fabsf(f[0]) < 1.f || fabsf(f[2]) < 1.f || f[0] != f[0] || f[2] != f[2])
+            {
+                continue;
+            }
+            found[n] = o;
+            vals[n][0] = f[0];
+            vals[n][1] = f[1];
+            vals[n][2] = f[2];
+            ++n;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+    return n;
+}
+
+static bool ReadPtr(uint8_t* at, uint8_t** out)
+{
+    __try
+    {
+        *out = *reinterpret_cast<uint8_t**>(at);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+// A triple is the soldier's position if there is ground right below (x, z) within 2.5 m of y.
+static bool OnGround(const float v[3])
+{
+    alignas(16) float from[4] = { v[0], v[1] + 2.f, v[2], 0.f };
+    alignas(16) float to[4] = { v[0], v[1] - 3.f, v[2], 0.f };
+    PhysicsRayHit hits[4];
+    return RawRayQuery(from, to, hits, 4) > 0 && fabsf(hits[0].position[1] - v[1]) < 2.5f;
+}
+
+// Auric.FindPos: stand still on the ground, run it. Searches the character entity (and one pointer
+// level) for a coordinate triple that has ground right below it; uses the first match.
+// (No teleport: ServerCharacterEntity::Teleport at 0x143C9F4C0 in the SDK is wrong for this build -
+// that address holds zeros and calling it crashes; Auric.Teleport has the same problem.)
+void FindPosCommand(ConsoleContext& cc)
+{
+    ServerPlayer* player = LocalServerPlayer();
+    if (player == nullptr || player->GetCharacterEntity() == nullptr)
+    {
+        KYBER_LOG(LogLevel::Warning, "[FindPos] no local soldier (spawn first)");
+        return;
+    }
+    uint8_t* character = reinterpret_cast<uint8_t*>(player->GetCharacterEntity());
+    static int found[512];
+    static float vals[512][3];
+    int matches = 0;
+    int n = ScanTriples(character, 0x3000, found, vals, 512);
+    for (int i = 0; i < n && matches < 12; ++i)
+    {
+        if (OnGround(vals[i]))
+        {
+            KYBER_LOG(LogLevel::Info, "[FindPos] direct: character+0x" << std::hex << found[i] << std::dec << " = (" << vals[i][0]
+                      << ", " << vals[i][1] << ", " << vals[i][2] << ")");
+            if (matches++ == 0)
+            {
+                g_posPtrOffset = -1;
+                g_posOffset = found[i];
+            }
+        }
+    }
+    for (int p = 0; p < 0x800 && matches < 24; p += 8)
+    {
+        uint8_t* q = nullptr;
+        if (!ReadPtr(character + p, &q) || reinterpret_cast<uintptr_t>(q) < 0x10000 || reinterpret_cast<uintptr_t>(q) > 0x7FFFFFFFFFFF ||
+            (reinterpret_cast<uintptr_t>(q) & 7) != 0)
+        {
+            continue;
+        }
+        int m = ScanTriples(q, 0x400, found, vals, 512);
+        for (int i = 0; i < m && matches < 24; ++i)
+        {
+            if (OnGround(vals[i]))
+            {
+                KYBER_LOG(LogLevel::Info, "[FindPos] indirect: *(character+0x" << std::hex << p << ")+0x" << found[i] << std::dec << " = ("
+                          << vals[i][0] << ", " << vals[i][1] << ", " << vals[i][2] << ")");
+                if (matches++ == 0)
+                {
+                    g_posPtrOffset = p;
+                    g_posOffset = found[i];
+                }
+            }
+        }
+    }
+    if (matches > 0)
+    {
+        KYBER_LOG(LogLevel::Info, "[FindPos] using the first match - walk around and check Auric.Where; F8 logs a marker");
+    }
+    else
+    {
+        KYBER_LOG(LogLevel::Warning, "[FindPos] no position found (stand on the ground and try again)");
+    }
+}
+
+// Auric.Bots: every AI player with team and position (character + g_posOffset) in the log, to see
+// where bots stand or get stuck (positions comparable with the navmesh tools).
+static bool BotInfo(ServerPlayer* p, int* team, bool* ai, uint8_t** character)
+{
+    __try
+    {
+        *ai = p->IsAI();
+        *team = (int)p->GetTeam();
+        *character = reinterpret_cast<uint8_t*>(p->GetCharacterEntity());
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+void BotsCommand(ConsoleContext& cc)
+{
+    ServerGameContext* ctx = ServerGameContext::Get();
+    if (ctx == nullptr || ctx->m_serverPlayerManager == nullptr)
+    {
+        KYBER_LOG(LogLevel::Warning, "[Bots] no server");
+        return;
+    }
+    auto& players = ctx->m_serverPlayerManager->m_players;
+    int alive = 0, total = 0;
+    for (size_t i = 0; i < players.size() && i < 64; ++i)
+    {
+        ServerPlayer* p = players[i];
+        int team = 0;
+        bool ai = false;
+        uint8_t* character = nullptr;
+        if (p == nullptr || !BotInfo(p, &team, &ai, &character) || !ai)
+        {
+            continue;
+        }
+        ++total;
+        float pos[3];
+        if (character != nullptr && ReadPosRaw(character, g_posPtrOffset, g_posOffset, pos))
+        {
+            ++alive;
+            KYBER_LOG(LogLevel::Info, "[Bots] team " << team << " " << (p->m_name ? p->m_name : "?") << " x=" << pos[0] << " y=" << pos[1]
+                      << " z=" << pos[2]);
+        }
+    }
+    KYBER_LOG(LogLevel::Info, "[Bots] " << total << " bots, " << alive << " spawned");
+    cc << total << " bots, " << alive << " spawned (positions in the Auric log)";
+}
+
+// Auric.Where: current position (console + log).
+void WhereCommand(ConsoleContext& cc)
+{
+    float p[3];
+    if (GetLocalPlayerPosition(p))
+    {
+        KYBER_LOG(LogLevel::Info, "[Where] x=" << p[0] << " y=" << p[1] << " z=" << p[2]);
+        cc << "x=" << p[0] << " y=" << p[1] << " z=" << p[2];
+    }
+    else
+    {
+        KYBER_LOG(LogLevel::Warning, "[Where] no position (no soldier, or offset unknown - run Auric.FindPos)");
+    }
+}
+
+// Auric.SetPosOffset <offset hex> [pointer offset hex]: use a known position location.
+void SetPosOffsetCommand(ConsoleContext& cc)
+{
+    std::vector<std::string> args = ConsoleArgs(cc);
+    if (args.empty())
+    {
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.SetPosOffset <offset hex> [pointer offset hex]");
+        return;
+    }
+    g_posOffset = (int)strtol(args[0].c_str(), nullptr, 16);
+    g_posPtrOffset = args.size() > 1 ? (int)strtol(args[1].c_str(), nullptr, 16) : -1;
+    KYBER_LOG(LogLevel::Info, "[Where] position offset set");
 }
 
 void TeleportCommand(ConsoleContext& cc)
@@ -614,6 +913,10 @@ Console::Console()
     RegisterConsoleCommand(&SetTeamCommand, "SetTeam", "<Player> <Team>");
     RegisterConsoleCommand(&PrintPlayerManagers, "PrintPlayerManagers", "");
     RegisterConsoleCommand(&TeleportCommand, "Teleport", "<player> <x> <y> <z>");
+    RegisterConsoleCommand(&BotsCommand, "Bots", "List all bots with team and position (in the Auric log)");
+    RegisterConsoleCommand(&WhereCommand, "Where", "Show your position (F8 logs a numbered marker)");
+    RegisterConsoleCommand(&FindPosCommand, "FindPos", "Stand on the ground: find your position in memory (then Where / F8 work)");
+    RegisterConsoleCommand(&SetPosOffsetCommand, "SetPosOffset", "<offset hex> [pointer offset hex]");
     RegisterConsoleCommand(&NavSampleCommand, "NavSample", "<x0> <z0> <x1> <z1> <step> <name>: scan surfaces on a grid to %TEMP%\\navsample_<name>.bin");
     RegisterConsoleCommand(&RayDownCommand, "RayDown", "<x> <z> [top] [bottom]: list the surfaces below a point (physics ray)");
     RegisterConsoleCommand(&TestCommand, "Test", "");

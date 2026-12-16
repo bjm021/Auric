@@ -38,6 +38,8 @@ Kyber::Program* g_program;
 
 namespace Kyber
 {
+void LogPositionMarker(); // Console.cpp
+
 Program::Program(HMODULE module)
     : m_module(module)
     , m_console(nullptr)
@@ -109,16 +111,26 @@ DWORD WINAPI Program::InitializationThread()
     KYBER_LOG(LogLevel::Info, "Initialized Kyber v" << KYBER_VERSION);
     KYBER_LOG(LogLevel::Warning, "Press [INSERT] on your Keyboard to use Kyber!");
 
+    // F8 marker: edge-detect the key-down bit ourselves. The "pressed since last query" bit (& 1) is
+    // shared with every other caller of GetAsyncKeyState (the game included) and missed presses.
+    bool f8WasDown = false;
+    int tick = 0;
     while (1)
     {
-        if (GetAsyncKeyState(VK_END) & 1)
+        bool f8Down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+        if (f8Down && !f8WasDown)
+        {
+            LogPositionMarker(); // navmesh problem spots: numbered marker with the position in the log
+        }
+        f8WasDown = f8Down;
+        if (++tick % 5 == 0 && (GetAsyncKeyState(VK_END) & 1))
         {
             KYBER_LOG(LogLevel::Info, "Ejecting Kyber");
             FreeLibrary(m_module);
             delete this;
             break;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 
     return 0;
