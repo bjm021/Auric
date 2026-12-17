@@ -27,6 +27,8 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
+#include <string>
+#include <vector>
 
 #define OFFSET_GET_SETTINGS_OBJECT HOOK_OFFSET(0x140202590)
 // MessageManagerImpl::dispatchMessage(impl, Message*): called per message by the queue pump
@@ -115,15 +117,64 @@ DWORD WINAPI Program::InitializationThread()
     // F8 marker: edge-detect the key-down bit ourselves. The "pressed since last query" bit (& 1) is
     // shared with every other caller of GetAsyncKeyState (the game included) and missed presses.
     bool f8WasDown = false;
+    // F7 step marker: "[Step] #n" in the log, for test steps (tools/auric.py --on-step waits for it and
+    // then sends its commands), so a step needs no message outside the game.
+    bool f7WasDown = false;
+    int stepCount = 0;
     int tick = 0;
+    // Command file: %TEMP%\auric_cmd_<pid>.txt, one console command per line (tools/auric.py writes it
+    // atomically: temp file, then rename). Read, deleted, and each line queued like a typed command, so
+    // long addresses need not be typed into the game console by hand.
+    char cmdPath[640] = {};
+    {
+        const char* temp = getenv("TEMP");
+        if (!temp || !*temp)
+        {
+            temp = getenv("TMP");
+        }
+        sprintf_s(cmdPath, sizeof(cmdPath), "%s\\auric_cmd_%lu.txt", (temp && *temp) ? temp : ".", GetCurrentProcessId());
+        DeleteFileA(cmdPath); // a stale file from an earlier game with the same pid
+    }
     while (1)
     {
+        if (tick % 12 == 0 && m_console != nullptr && GetFileAttributesA(cmdPath) != INVALID_FILE_ATTRIBUTES)
+        {
+            std::vector<std::string> lines;
+            if (FILE* cf = _fsopen(cmdPath, "r", _SH_DENYWR))
+            {
+                char buf[1024];
+                while (fgets(buf, sizeof(buf), cf))
+                {
+                    std::string l(buf);
+                    while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' '))
+                    {
+                        l.pop_back();
+                    }
+                    if (!l.empty())
+                    {
+                        lines.push_back(l);
+                    }
+                }
+                fclose(cf);
+                DeleteFileA(cmdPath);
+            }
+            for (const std::string& l : lines)
+            {
+                m_console->EnqueueCommand(l.c_str());
+            }
+        }
         bool f8Down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
         if (f8Down && !f8WasDown)
         {
             LogPositionMarker(); // navmesh problem spots: numbered marker with the position in the log
         }
         f8WasDown = f8Down;
+        bool f7Down = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
+        if (f7Down && !f7WasDown)
+        {
+            KYBER_LOG(LogLevel::Info, "[Step] #" << ++stepCount);
+        }
+        f7WasDown = f7Down;
         if (++tick % 5 == 0 && (GetAsyncKeyState(VK_END) & 1))
         {
             KYBER_LOG(LogLevel::Info, "Ejecting Kyber");

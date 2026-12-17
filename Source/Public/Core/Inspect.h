@@ -15,6 +15,7 @@ void FindCommand(ConsoleContext& cc);
 // Auric.Follow [on|off]: bots in the marked follow area walk after the local human
 void FollowCommand(ConsoleContext& cc);
 void CountCommand(ConsoleContext& cc);
+void WatchCommand(ConsoleContext& cc);
 
 // Logging hooks for bot diagnostics (loadout entity events); call before Hook::ApplyQueuedActions.
 void InstallInspectHooks();

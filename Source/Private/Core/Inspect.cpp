@@ -26,6 +26,7 @@
 #include <SDK/SDK.h>
 
 #include <Windows.h>
+#include <TlHelp32.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -1265,12 +1266,13 @@ void FollowCommand(ConsoleContext& cc)
 
 // --- Auric.Count: call counter for any function ------------------------------------------------------
 // Each counted address gets a generated thunk: it saves the argument registers (rcx, rdx, r8, r9 and
-// xmm0-5 for __vectorcall), calls CountRecord(slot, return address, rcx), restores them and jumps to
-// MinHook's trampoline. No signature needed; the original runs unchanged.
+// xmm0-5 for __vectorcall) and rax/r10/r11 (helpers like __chkstk take arguments there), calls
+// CountRecord(slot, return address, rcx), restores them and jumps to MinHook's trampoline. No signature
+// needed; the original runs unchanged.
 namespace {
-constexpr int kCountSlots = 64;
+constexpr int kCountSlots = 256;
 constexpr int kCountCallers = 16;
-constexpr size_t kThunkSize = 160; // thunk is 145 bytes
+constexpr size_t kThunkSize = 160; // thunk is 155 bytes
 
 struct CountSlot
 {
@@ -1314,7 +1316,8 @@ void WriteCountThunk(uint8_t* p, uint32_t slot, void* trampoline)
 {
     std::vector<uint8_t> c = {
         0x51, 0x52, 0x41, 0x50, 0x41, 0x51,                         // push rcx, rdx, r8, r9
-        0x48, 0x81, 0xEC, 0x88, 0x00, 0x00, 0x00,                   // sub rsp, 0x88 (rsp 16-aligned)
+        0x50, 0x41, 0x52, 0x41, 0x53,                               // push rax, r10, r11
+        0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00,                   // sub rsp, 0x80 (rsp 16-aligned)
         0xF3, 0x0F, 0x7F, 0x44, 0x24, 0x20,                         // movdqu [rsp+0x20], xmm0
         0xF3, 0x0F, 0x7F, 0x4C, 0x24, 0x30,                         // movdqu [rsp+0x30], xmm1
         0xF3, 0x0F, 0x7F, 0x54, 0x24, 0x40,                         // movdqu [rsp+0x40], xmm2
@@ -1322,8 +1325,8 @@ void WriteCountThunk(uint8_t* p, uint32_t slot, void* trampoline)
         0xF3, 0x0F, 0x7F, 0x64, 0x24, 0x60,                         // movdqu [rsp+0x60], xmm4
         0xF3, 0x0F, 0x7F, 0x6C, 0x24, 0x70,                         // movdqu [rsp+0x70], xmm5
         0xB9, 0, 0, 0, 0,                                           // mov ecx, slot
-        0x48, 0x8B, 0x94, 0x24, 0xA8, 0x00, 0x00, 0x00,             // mov rdx, [rsp+0xa8] (return address)
-        0x4C, 0x8B, 0x84, 0x24, 0xA0, 0x00, 0x00, 0x00,             // mov r8, [rsp+0xa0] (saved rcx)
+        0x48, 0x8B, 0x94, 0x24, 0xB8, 0x00, 0x00, 0x00,             // mov rdx, [rsp+0xb8] (return address)
+        0x4C, 0x8B, 0x84, 0x24, 0xB0, 0x00, 0x00, 0x00,             // mov r8, [rsp+0xb0] (saved rcx)
         0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,                         // mov rax, CountRecord
         0xFF, 0xD0,                                                 // call rax
         0xF3, 0x0F, 0x6F, 0x44, 0x24, 0x20,                         // movdqu xmm0, [rsp+0x20]
@@ -1332,13 +1335,14 @@ void WriteCountThunk(uint8_t* p, uint32_t slot, void* trampoline)
         0xF3, 0x0F, 0x6F, 0x5C, 0x24, 0x50,                         // movdqu xmm3, [rsp+0x50]
         0xF3, 0x0F, 0x6F, 0x64, 0x24, 0x60,                         // movdqu xmm4, [rsp+0x60]
         0xF3, 0x0F, 0x6F, 0x6C, 0x24, 0x70,                         // movdqu xmm5, [rsp+0x70]
-        0x48, 0x81, 0xC4, 0x88, 0x00, 0x00, 0x00,                   // add rsp, 0x88
+        0x48, 0x81, 0xC4, 0x80, 0x00, 0x00, 0x00,                   // add rsp, 0x80
+        0x41, 0x5B, 0x41, 0x5A, 0x58,                               // pop r11, r10, rax
         0x41, 0x59, 0x41, 0x58, 0x5A, 0x59,                         // pop r9, r8, rdx, rcx
         0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,                         // jmp [rip]
         0, 0, 0, 0, 0, 0, 0, 0,                                     // trampoline
     };
     auto put = [&](size_t at, uint64_t v, size_t n) { memcpy(&c[at], &v, n); };
-    const size_t movEcx = 6 + 7 + 6 * 6;
+    const size_t movEcx = 6 + 5 + 7 + 6 * 6;
     put(movEcx + 1, slot, 4);
     const size_t movRax = movEcx + 5 + 8 + 8;
     put(movRax + 2, reinterpret_cast<uint64_t>(&CountRecord), 8);
@@ -1390,6 +1394,69 @@ bool CountAdd(uintptr_t target, std::string& err)
     }
     return true;
 }
+
+// The .pdata entry of a function start, or null if addr is not exactly the start of a primary (not
+// chained) function entry.
+PRUNTIME_FUNCTION FunctionAt(uintptr_t addr)
+{
+    DWORD64 base = 0;
+    PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(addr, &base, nullptr);
+    if (f == nullptr || base + f->BeginAddress != addr)
+    {
+        return nullptr;
+    }
+    const uint8_t* unwind = reinterpret_cast<const uint8_t*>(base + f->UnwindData);
+    if ((unwind[0] >> 3) & UNW_FLAG_CHAININFO)
+    {
+        return nullptr;
+    }
+    return f;
+}
+
+// Every direct call (E8 rel32) inside the function that starts at func, to an exact function start
+// within [lo, hi). Byte scan, so a stray E8 can produce a target, but only one that is a real function.
+std::vector<uintptr_t> DirectCallees(uintptr_t func, uintptr_t lo, uintptr_t hi)
+{
+    std::vector<uintptr_t> out;
+    PRUNTIME_FUNCTION f = FunctionAt(func);
+    if (f == nullptr)
+    {
+        return out;
+    }
+    const uintptr_t end = g_imgLo + f->EndAddress;
+    for (uintptr_t p = func; p + 5 <= end; ++p)
+    {
+        if (*reinterpret_cast<const uint8_t*>(p) != 0xE8)
+        {
+            continue;
+        }
+        const uintptr_t t = p + 5 + static_cast<intptr_t>(*reinterpret_cast<const int32_t*>(p + 1));
+        if (t < lo || t >= hi || t == func || FunctionAt(t) == nullptr)
+        {
+            continue;
+        }
+        if (std::find(out.begin(), out.end(), t) == out.end())
+        {
+            out.push_back(t);
+        }
+    }
+    return out;
+}
+
+bool ParseExeAddr(const std::string& a, uintptr_t& addr)
+{
+    bool ok = false;
+    if (a.rfind("exe+", 0) == 0)
+    {
+        ok = ParseNum(a.substr(4), addr);
+        addr += g_imgLo;
+    }
+    else
+    {
+        ok = ParseNum(a, addr);
+    }
+    return ok && InImage(addr);
+}
 } // namespace
 
 void CountCommand(ConsoleContext& cc)
@@ -1410,20 +1477,72 @@ void CountCommand(ConsoleContext& cc)
         cc << "Count reset";
         return;
     }
+    if (!args.empty() && args[0] == "off")
+    {
+        int removed = 0;
+        for (int i = 0; i < g_countN; ++i)
+        {
+            void* t = reinterpret_cast<void*>(g_count[i].target);
+            if (MH_DisableHook(t) == MH_OK && MH_RemoveHook(t) == MH_OK)
+            {
+                ++removed;
+            }
+            g_count[i].target = 0;
+            g_count[i].calls = 0;
+            g_count[i].lastSelf = 0;
+            for (int k = 0; k < kCountCallers; ++k)
+            {
+                g_count[i].callers[k] = 0;
+                g_count[i].callerCalls[k] = 0;
+            }
+        }
+        KYBER_LOG(LogLevel::Info, "[Count] off: " << removed << " of " << g_countN << " hooks removed");
+        g_countN = 0;
+        cc << "Count off";
+        return;
+    }
+    if (!args.empty() && args[0] == "calls")
+    {
+        // Auric.Count calls <func> [<lo> <hi>]: count every function <func> calls directly (default:
+        // callees within 1 MB of <func>, which keeps out the CRT and engine-wide helpers).
+        uintptr_t func = 0, lo = 0, hi = 0;
+        if (args.size() < 2 || !ParseExeAddr(args[1], func) || FunctionAt(func) == nullptr)
+        {
+            KYBER_LOG(LogLevel::Warning, "[Count] calls: give the start of a function (exe+<off>), see .pdata");
+            return;
+        }
+        lo = func > g_imgLo + 0x100000 ? func - 0x100000 : g_imgLo;
+        hi = func + 0x100000;
+        if (args.size() >= 4 && !(ParseExeAddr(args[2], lo) && ParseExeAddr(args[3], hi)))
+        {
+            KYBER_LOG(LogLevel::Warning, "[Count] calls: bad range (exe+<lo> exe+<hi>)");
+            return;
+        }
+        int added = 0, failed = 0;
+        std::vector<uintptr_t> callees = DirectCallees(func, lo, hi);
+        for (uintptr_t t : callees)
+        {
+            std::string err;
+            if (CountAdd(t, err))
+            {
+                ++added;
+            }
+            else
+            {
+                ++failed;
+                KYBER_LOG(LogLevel::Warning, "[Count] " << ExeRel(t) << ": " << err);
+            }
+        }
+        KYBER_LOG(LogLevel::Info, "[Count] calls " << ExeRel(func) << ": " << callees.size() << " callees in "
+                  << ExeRel(lo) << ".." << ExeRel(hi) << ", " << added << " counting, " << failed << " failed ("
+                  << g_countN << " of " << kCountSlots << " slots used)");
+        cc << "Count: " << g_countN << " functions";
+        return;
+    }
     for (const std::string& a : args)
     {
         uintptr_t addr = 0;
-        bool ok = false;
-        if (a.rfind("exe+", 0) == 0)
-        {
-            ok = ParseNum(a.substr(4), addr);
-            addr += g_imgLo;
-        }
-        else
-        {
-            ok = ParseNum(a, addr);
-        }
-        if (!ok || !InImage(addr))
+        if (!ParseExeAddr(a, addr))
         {
             KYBER_LOG(LogLevel::Warning, "[Count] " << a << ": not an address in the exe (exe+<off> or 0x<addr>)");
             continue;
@@ -1470,9 +1589,223 @@ void CountCommand(ConsoleContext& cc)
     }
     if (g_countN == 0)
     {
-        KYBER_LOG(LogLevel::Warning, "Usage: Auric.Count exe+<off> [...] (start counting) | Auric.Count (list) | Auric.Count reset");
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.Count exe+<off> [...] (start counting) | Auric.Count calls exe+<func> [exe+<lo> exe+<hi>]"
+                  " (count all its direct callees) | Auric.Count (list) | Auric.Count reset | Auric.Count off");
     }
     cc << "Count: " << g_countN << " functions";
+}
+
+// --- Auric.Watch: who writes this address? ----------------------------------------------------------
+// A hardware data breakpoint (Dr0, write, 1/2/4/8 bytes) in every thread of the game. The CPU raises a
+// single-step exception right after the writing instruction; a vectored handler stores the instruction
+// address, the value and a short call chain (unwound through .pdata) in a fixed buffer, and the game
+// continues. Nothing is logged inside the handler; Auric.Watch lists the hits. Threads created after the
+// command do not get the breakpoint. play.py tells cdb to pass single-step exceptions on (sxd sse).
+namespace {
+constexpr int kWatchHits = 32;
+constexpr int kWatchFrames = 10;
+struct WatchHit
+{
+    uintptr_t rip = 0;
+    uint64_t value = 0;
+    DWORD tid = 0;
+    uintptr_t frames[kWatchFrames] = {};
+};
+WatchHit g_watchHits[kWatchHits];
+std::atomic<long> g_watchN{ 0 };
+std::atomic<long long> g_watchTotal{ 0 };
+uintptr_t g_watchAddr = 0;
+int g_watchLen = 4;
+PVOID g_watchVeh = nullptr;
+
+void WatchUnwind(const CONTEXT& from, uintptr_t* frames)
+{
+    __try
+    {
+        CONTEXT ctx = from;
+        for (int k = 0; k < kWatchFrames; ++k)
+        {
+            DWORD64 base = 0;
+            PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(ctx.Rip, &base, nullptr);
+            if (f == nullptr)
+            {
+                ctx.Rip = *reinterpret_cast<DWORD64*>(ctx.Rsp); // leaf function: return address on top
+                ctx.Rsp += 8;
+            }
+            else
+            {
+                PVOID handlerData = nullptr;
+                DWORD64 establisher = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, f, &ctx, &handlerData, &establisher, nullptr);
+            }
+            frames[k] = ctx.Rip;
+            if (ctx.Rip == 0)
+            {
+                break;
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
+LONG CALLBACK WatchVeh(EXCEPTION_POINTERS* ep)
+{
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || (ep->ContextRecord->Dr6 & 1) == 0)
+    {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    CONTEXT* c = ep->ContextRecord;
+    c->Dr6 = 0;
+    g_watchTotal.fetch_add(1, std::memory_order_relaxed);
+    const long i = g_watchN.fetch_add(1, std::memory_order_relaxed);
+    if (i < kWatchHits)
+    {
+        WatchHit& h = g_watchHits[i];
+        h.rip = c->Rip;
+        h.tid = GetCurrentThreadId();
+        h.value = 0;
+        SafeCopy(&h.value, g_watchAddr, g_watchLen);
+        WatchUnwind(*c, h.frames);
+    }
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+// Sets (on) or clears Dr0 in every thread but the calling one; runs on its own thread so that the
+// console thread is covered too.
+DWORD WINAPI WatchApplyThread(LPVOID param)
+{
+    const bool on = param != nullptr;
+    const DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+    {
+        return 0;
+    }
+    DWORD n = 0;
+    THREADENTRY32 te{};
+    te.dwSize = sizeof(te);
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+    {
+        if (te.th32OwnerProcessID != pid || te.th32ThreadID == self)
+        {
+            continue;
+        }
+        HANDLE t = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, te.th32ThreadID);
+        if (t == nullptr)
+        {
+            continue;
+        }
+        if (SuspendThread(t) != static_cast<DWORD>(-1))
+        {
+            CONTEXT c{};
+            c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+            if (GetThreadContext(t, &c))
+            {
+                c.Dr7 &= ~(1ull | (0xFull << 16)); // L0 off, RW0/LEN0 cleared
+                c.Dr0 = 0;
+                if (on)
+                {
+                    const DWORD64 len = g_watchLen == 1 ? 0 : g_watchLen == 2 ? 1 : g_watchLen == 8 ? 2 : 3;
+                    c.Dr0 = g_watchAddr;
+                    c.Dr7 |= 1ull | (1ull << 16) | (len << 18); // L0, RW0 = 01 (write), LEN0
+                }
+                if (SetThreadContext(t, &c))
+                {
+                    ++n;
+                }
+            }
+            ResumeThread(t);
+        }
+        CloseHandle(t);
+    }
+    CloseHandle(snap);
+    return n;
+}
+
+DWORD WatchApply(bool on)
+{
+    HANDLE th = CreateThread(nullptr, 0, &WatchApplyThread, on ? reinterpret_cast<LPVOID>(1) : nullptr, 0, nullptr);
+    if (th == nullptr)
+    {
+        return 0;
+    }
+    WaitForSingleObject(th, 10000);
+    DWORD n = 0;
+    GetExitCodeThread(th, &n);
+    CloseHandle(th);
+    return n;
+}
+} // namespace
+
+// Auric.Watch 0x<addr> [1|2|4|8] | Auric.Watch (list hits) | Auric.Watch off
+void WatchCommand(ConsoleContext& cc)
+{
+    InitImage();
+    std::vector<std::string> args = Args(cc);
+    if (!args.empty() && args[0] == "off")
+    {
+        const DWORD n = WatchApply(false);
+        g_watchAddr = 0;
+        KYBER_LOG(LogLevel::Info, "[Watch] off (" << n << " threads cleared)");
+        cc << "Watch off";
+        return;
+    }
+    if (!args.empty())
+    {
+        uintptr_t addr = 0;
+        int len = 4;
+        if (!ParseNum(args[0], addr) || addr < 0x10000)
+        {
+            KYBER_LOG(LogLevel::Warning, "Usage: Auric.Watch 0x<addr> [1|2|4|8] | Auric.Watch | Auric.Watch off");
+            return;
+        }
+        if (args.size() >= 2)
+        {
+            len = std::atoi(args[1].c_str());
+        }
+        if ((len != 1 && len != 2 && len != 4 && len != 8) || (addr & (len - 1)) != 0)
+        {
+            KYBER_LOG(LogLevel::Warning, "[Watch] length 1/2/4/8 and the address aligned to it");
+            return;
+        }
+        if (g_watchVeh == nullptr)
+        {
+            g_watchVeh = AddVectoredExceptionHandler(1, &WatchVeh);
+        }
+        for (WatchHit& h : g_watchHits)
+        {
+            h = WatchHit{};
+        }
+        g_watchN = 0;
+        g_watchTotal = 0;
+        g_watchAddr = addr;
+        g_watchLen = len;
+        const DWORD n = WatchApply(true);
+        KYBER_LOG(LogLevel::Info, "[Watch] watching writes to " << Hex(addr) << " (" << len << " bytes) in " << n << " threads");
+        cc << "Watch " << Hex(addr);
+        return;
+    }
+    const long n = std::min<long>(g_watchN.load(), kWatchHits);
+    KYBER_LOG(LogLevel::Info, "[Watch] " << Hex(g_watchAddr) << ": " << g_watchTotal.load() << " writes, first " << n << ":");
+    for (long i = 0; i < n; ++i)
+    {
+        const WatchHit& h = g_watchHits[i];
+        std::ostringstream line;
+        line << "[Watch] #" << i << " tid " << h.tid << " value " << Hex(h.value) << " after "
+             << (InImage(h.rip) ? ExeRel(h.rip) : Hex(h.rip)) << " <-";
+        for (uintptr_t f : h.frames)
+        {
+            if (f == 0)
+            {
+                break;
+            }
+            line << " " << (InImage(f) ? ExeRel(f) : Hex(f));
+        }
+        KYBER_LOG(LogLevel::Info, line.str());
+    }
+    cc << "Watch: " << g_watchTotal.load() << " writes";
 }
 
 void InstallInspectHooks()
