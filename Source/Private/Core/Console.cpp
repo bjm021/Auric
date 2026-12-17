@@ -930,7 +930,8 @@ Console::Console()
     RegisterConsoleCommand(&NavSampleCommand, "NavSample", "<x0> <z0> <x1> <z1> <step> <name>: scan surfaces on a grid to %TEMP%\\navsample_<name>.bin");
     RegisterConsoleCommand(&RayDownCommand, "RayDown", "<x> <z> [top] [bottom]: list the surfaces below a point (physics ray)");
     RegisterConsoleCommand(&InspectCommand, "Inspect", "<me|bot<n>[.player]|0x<addr>> [+off|@off ...] [d=2] [n=32] [x]: dump an object via reflection to %TEMP%\\auric_inspect");
-    RegisterConsoleCommand(&FindCommand, "Find", "<Type> [name part] [sub] [d=depth]: list (and dump) live objects of a reflected type");
+    RegisterConsoleCommand(&FollowCommand, "Follow", "[on|off]: bots in the follow area walk after you (toggles without argument)");
+    RegisterConsoleCommand(&FindCommand, "Find", "<Type|exe+<vtable>> [name part] [sub] [d=depth] [r=<hex bytes>]: list (and dump) live objects of a reflected type or vtable");
     RegisterConsoleCommand(&TestCommand, "Test", "");
 }
 

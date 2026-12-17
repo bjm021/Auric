@@ -15,6 +15,9 @@
 // scanned instead, for pointers to objects with a vtable and for embedded objects.
 
 #include <Core/Inspect.h>
+
+#include <atomic>
+#include <intrin.h>
 #include <Core/Console.h>
 
 #include <Base/Log.h>
@@ -1029,18 +1032,23 @@ void FindCommand(ConsoleContext& cc)
     std::vector<std::string> args = Args(cc);
     if (args.empty())
     {
-        KYBER_LOG(LogLevel::Warning, "Usage: Auric.Find <TypeName> [name part] [sub] [d=<depth>: dump every match]");
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.Find <TypeName|exe+<vtable>|0x<vtable>> [name part] [sub] [d=<depth>: dump every match] [r=<hex bytes>: raw dump of every match]");
         return;
     }
     std::string typeName = args[0];
     std::string namePart;
     bool sub = false;
     int depth = 0;
+    int raw = 0;
     for (size_t i = 1; i < args.size(); ++i)
     {
         if (args[i] == "sub")
         {
             sub = true;
+        }
+        else if (args[i].rfind("r=", 0) == 0)
+        {
+            raw = static_cast<int>(strtol(args[i].c_str() + 2, nullptr, 16));
         }
         else if (args[i].rfind("d=", 0) == 0)
         {
@@ -1053,13 +1061,29 @@ void FindCommand(ConsoleContext& cc)
     }
 
     DWORD t0 = GetTickCount();
-    BuildVtables();
     std::vector<uintptr_t> vts;
-    for (const auto& kv : g_vtables)
+    // a bare vtable (exe+<off> or 0x<addr>): classes without type info, e.g. the AI system's native objects
+    bool byVtable = typeName.rfind("exe+", 0) == 0 || typeName.rfind("0x", 0) == 0;
+    if (byVtable)
     {
-        if (IsA(kv.second, typeName, sub))
+        uintptr_t vt = 0;
+        std::string err;
+        if (!ResolveTarget(typeName, vt, err) || !InImage(vt))
         {
-            vts.push_back(~kv.first);
+            KYBER_LOG(LogLevel::Warning, "[Find] " << typeName << " is not an address in the exe");
+            return;
+        }
+        vts.push_back(vt);
+    }
+    else
+    {
+        BuildVtables();
+        for (const auto& kv : g_vtables)
+        {
+            if (IsA(kv.second, typeName, sub))
+            {
+                vts.push_back(~kv.first);
+            }
         }
     }
     if (vts.empty())
@@ -1104,17 +1128,23 @@ void FindCommand(ConsoleContext& cc)
         {
             continue; // our own search list
         }
-        uintptr_t ti = TypeOfObject(hits[i]);
-        if (ti == 0)
+        uintptr_t ti = byVtable ? 0 : TypeOfObject(hits[i]);
+        if (byVtable ? Q(hits[i]) != vts[0] : ti == 0)
         {
             continue; // changed since the scan (stack, freed memory)
         }
-        if (!namePart.empty() && !ContainsNoCase(AssetName(hits[i], ti), namePart))
+        if (!byVtable && !namePart.empty() && !ContainsNoCase(AssetName(hits[i], ti), namePart))
         {
             continue;
         }
         std::string line = Describe(hits[i]);
         out << line << "\n";
+        if (raw > 0 && shown < 100)
+        {
+            Dumper dump;
+            dump.Raw(hits[i], raw);
+            out << dump.out.str() << "\n";
+        }
         if (depth > 0 && shown < 100)
         {
             Dumper dump;
@@ -1159,8 +1189,83 @@ __int64 CustomizeSoldierEventHk(void* self, void* ev, void* a3, void* a4)
 }
 } // namespace
 
+// --- Auric.Follow: bots follow the local human ----------------------------------------------------
+// An AI preferred area with ObjectToFollow (Hoth: the AT-AT spawner) keeps the linked entity at
+// area +0x1250 (native area object, vtable exe+0x1fa7508, init = slot 2, exe+0x3a1890). Every reader
+// asks exe+0xa922f0(spawner) for the spawner's last spawned entity (list at +0x148/+0x150) and takes
+// its position from [entity+0x38] (component collection; a soldier has one like a vehicle). Our
+// prefab has an area whose ObjectToFollow is a dummy spawner that never spawns; the area is marked
+// by FollowObjectAttractRadius 9999 (data +0x28). While Follow is on, the dummy spawner's "last
+// spawned entity" is the human's soldier.
+namespace
+{
+std::atomic<uintptr_t> g_followSpawner{ 0 };
+std::atomic<bool> g_followOn{ false };
+std::atomic<long> g_followQueries{ 0 };
+
+float FollowMarker(uintptr_t area)
+{
+    float v = 0;
+    Rd(Q(area + 8) + 0x28, v);
+    return v;
+}
+
+__int64 PreferredAreaInitHk(void* self, void* a2, void* a3, void* a4)
+{
+    static const auto trampoline = HookManager::Call(PreferredAreaInitHk);
+    __int64 r = trampoline(self, a2, a3, a4);
+    uintptr_t area = reinterpret_cast<uintptr_t>(self);
+    if (FollowMarker(area) == 9999.0f)
+    {
+        uintptr_t spawner = Q(area + 0x1250);
+        g_followSpawner = spawner;
+        KYBER_LOG(LogLevel::Info, "[Follow] follow area " << Hex(area) << ", dummy spawner " << Hex(spawner)
+                  << (spawner == 0 ? " (ObjectToFollow not linked!)" : ""));
+    }
+    return r;
+}
+
+void* LastSpawnedHk(void* spawner)
+{
+    static const auto trampoline = HookManager::Call(LastSpawnedHk);
+    uintptr_t s = reinterpret_cast<uintptr_t>(spawner);
+    if (s != 0 && s == g_followSpawner.load())
+    {
+        long n = ++g_followQueries;
+        if (n <= 8)
+        {
+            KYBER_LOG(LogLevel::Info, "[Follow] query #" << n << " from " << ExeRel(reinterpret_cast<uintptr_t>(_ReturnAddress())));
+        }
+        if (!g_followOn.load())
+        {
+            return nullptr; // the dummy never spawns: nothing to follow
+        }
+        uintptr_t character = 0;
+        FindPlayer("me", &character);
+        return reinterpret_cast<void*>(character); // 0 while the human is dead
+    }
+    return trampoline(spawner);
+}
+} // namespace
+
+// Auric.Follow [on|off]: bots in the follow area (all four on Clouds_04) walk after the local human.
+void FollowCommand(ConsoleContext& cc)
+{
+    std::vector<std::string> args = Args(cc);
+    bool on = args.empty() ? !g_followOn.load() : args[0] != "off";
+    g_followOn = on;
+    uintptr_t character = 0;
+    FindPlayer("me", &character);
+    KYBER_LOG(LogLevel::Info, "[Follow] " << (on ? "on" : "off") << ", dummy spawner " << Hex(g_followSpawner.load())
+              << (g_followSpawner.load() == 0 ? " (no follow area seen yet: load a level with one)" : "")
+              << ", human soldier " << Hex(character) << ", " << g_followQueries.load() << " queries so far");
+    cc << "Follow " << (on ? "on" : "off");
+}
+
 void InstallInspectHooks()
 {
     HookManager::CreateHook(HOOK_OFFSET(0x14103FDF0), CustomizeSoldierEventHk);
+    HookManager::CreateHook(HOOK_OFFSET(0x1403A1890), PreferredAreaInitHk);
+    HookManager::CreateHook(HOOK_OFFSET(0x140A922F0), LastSpawnedHk);
 }
 } // namespace Kyber

@@ -12,6 +12,9 @@ void InspectCommand(ConsoleContext& cc);
 // Auric.Find <Type> [name part] [sub]
 void FindCommand(ConsoleContext& cc);
 
+// Auric.Follow [on|off]: bots in the marked follow area walk after the local human
+void FollowCommand(ConsoleContext& cc);
+
 // Logging hooks for bot diagnostics (loadout entity events); call before Hook::ApplyQueuedActions.
 void InstallInspectHooks();
 } // namespace Kyber
