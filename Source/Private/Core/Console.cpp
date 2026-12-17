@@ -3,6 +3,7 @@
 #include <Core/Console.h>
 #include <Core/Program.h>
 #include <Core/Levels.h>
+#include <Core/Inspect.h>
 
 #include <Hook/Func.h>
 #include <Hook/HookManager.h>
@@ -507,7 +508,7 @@ void FindPosCommand(ConsoleContext& cc)
     }
 }
 
-// Auric.Bots: every AI player with team and position (character + g_posOffset) in the log, to see
+// Auric.Bots: every AI player (#n = bot<n> for Auric.Inspect) with team and position (character + g_posOffset) in the log, to see
 // where bots stand or get stuck (positions comparable with the navmesh tools).
 static bool BotInfo(ServerPlayer* p, int* team, bool* ai, uint8_t** character)
 {
@@ -549,7 +550,7 @@ void BotsCommand(ConsoleContext& cc)
         if (character != nullptr && ReadPosRaw(character, g_posPtrOffset, g_posOffset, pos))
         {
             ++alive;
-            KYBER_LOG(LogLevel::Info, "[Bots] team " << team << " " << (p->m_name ? p->m_name : "?") << " x=" << pos[0] << " y=" << pos[1]
+            KYBER_LOG(LogLevel::Info, "[Bots] #" << total << " team " << team << " " << (p->m_name ? p->m_name : "?") << " x=" << pos[0] << " y=" << pos[1]
                       << " z=" << pos[2]);
         }
     }
@@ -919,6 +920,8 @@ Console::Console()
     RegisterConsoleCommand(&SetPosOffsetCommand, "SetPosOffset", "<offset hex> [pointer offset hex]");
     RegisterConsoleCommand(&NavSampleCommand, "NavSample", "<x0> <z0> <x1> <z1> <step> <name>: scan surfaces on a grid to %TEMP%\\navsample_<name>.bin");
     RegisterConsoleCommand(&RayDownCommand, "RayDown", "<x> <z> [top] [bottom]: list the surfaces below a point (physics ray)");
+    RegisterConsoleCommand(&InspectCommand, "Inspect", "<me|bot<n>[.player]|0x<addr>> [+off|@off ...] [d=2] [n=32] [x]: dump an object via reflection to %TEMP%\\auric_inspect");
+    RegisterConsoleCommand(&FindCommand, "Find", "<Type> [name part] [sub] [d=depth]: list (and dump) live objects of a reflected type");
     RegisterConsoleCommand(&TestCommand, "Test", "");
 }
 

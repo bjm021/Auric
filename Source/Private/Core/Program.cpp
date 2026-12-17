@@ -1,5 +1,6 @@
 // Copyright BattleDash. All Rights Reserved.
 
+#include <Core/Inspect.h>
 #include <Core/Program.h>
 
 #include <Base/Version.h>
@@ -378,6 +379,7 @@ void Program::InitializeGameHooks()
     {
         HookManager::CreateHook(hook.offset, hook.hook);
     }
+    InstallInspectHooks();
     Hook::ApplyQueuedActions();
 }
 
