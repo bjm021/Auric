@@ -550,8 +550,11 @@ void BotsCommand(ConsoleContext& cc)
         if (character != nullptr && ReadPosRaw(character, g_posPtrOffset, g_posOffset, pos))
         {
             ++alive;
+            // soldier +0x1d8 -> WSServerSoldierHealthComponent: health +0x20, max health +0x24
+            float health[3] = {};
+            bool hasHealth = ReadPosRaw(character, 0x1d8, 0x20, health);
             KYBER_LOG(LogLevel::Info, "[Bots] #" << total << " team " << team << " " << (p->m_name ? p->m_name : "?") << " x=" << pos[0] << " y=" << pos[1]
-                      << " z=" << pos[2]);
+                      << " z=" << pos[2] << " hp=" << (hasHealth ? health[0] : -1.0f) << "/" << (hasHealth ? health[1] : -1.0f));
         }
     }
     KYBER_LOG(LogLevel::Info, "[Bots] " << total << " bots, " << alive << " spawned");
@@ -849,6 +852,12 @@ void LoadLevelCommand(ConsoleContext& cc)
     std::string gamemode = args[1];
     std::string startPoint = args.size() > 2 ? args[2] : "";
     int difficulty = args.size() > 3 ? atoi(args[3].c_str()) : -1;
+    // a bare number in place of the start point is the difficulty: Auric.LoadLevel Clouds_04 HeroAssault 9
+    if (args.size() == 3 && !startPoint.empty() && startPoint.find_first_not_of("0123456789") == std::string::npos)
+    {
+        difficulty = atoi(startPoint.c_str());
+        startPoint.clear();
+    }
     if (!CheckMode(gamemode, gamemode))
     {
         return;
