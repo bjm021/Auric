@@ -22,6 +22,7 @@
 
 #include <Base/Log.h>
 #include <Hook/HookManager.h>
+#include <MinHook/MinHook.h>
 #include <SDK/SDK.h>
 
 #include <Windows.h>
@@ -1260,6 +1261,218 @@ void FollowCommand(ConsoleContext& cc)
               << (g_followSpawner.load() == 0 ? " (no follow area seen yet: load a level with one)" : "")
               << ", human soldier " << Hex(character) << ", " << g_followQueries.load() << " queries so far");
     cc << "Follow " << (on ? "on" : "off");
+}
+
+// --- Auric.Count: call counter for any function ------------------------------------------------------
+// Each counted address gets a generated thunk: it saves the argument registers (rcx, rdx, r8, r9 and
+// xmm0-5 for __vectorcall), calls CountRecord(slot, return address, rcx), restores them and jumps to
+// MinHook's trampoline. No signature needed; the original runs unchanged.
+namespace {
+constexpr int kCountSlots = 64;
+constexpr int kCountCallers = 16;
+constexpr size_t kThunkSize = 160; // thunk is 145 bytes
+
+struct CountSlot
+{
+    uintptr_t target = 0;
+    std::atomic<long long> calls{ 0 };
+    std::atomic<uintptr_t> lastSelf{ 0 };
+    std::atomic<uintptr_t> callers[kCountCallers] = {};
+    std::atomic<long long> callerCalls[kCountCallers] = {};
+};
+CountSlot g_count[kCountSlots];
+int g_countN = 0;
+uint8_t* g_countThunks = nullptr;
+
+void CountRecord(uint32_t slot, uintptr_t ret, uintptr_t self)
+{
+    CountSlot& s = g_count[slot];
+    s.calls.fetch_add(1, std::memory_order_relaxed);
+    s.lastSelf.store(self, std::memory_order_relaxed);
+    for (int i = 0; i < kCountCallers; ++i)
+    {
+        uintptr_t c = s.callers[i].load(std::memory_order_relaxed);
+        if (c == 0)
+        {
+            uintptr_t expected = 0;
+            if (s.callers[i].compare_exchange_strong(expected, ret) || expected == ret)
+            {
+                s.callerCalls[i].fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            c = expected;
+        }
+        if (c == ret)
+        {
+            s.callerCalls[i].fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
+
+void WriteCountThunk(uint8_t* p, uint32_t slot, void* trampoline)
+{
+    std::vector<uint8_t> c = {
+        0x51, 0x52, 0x41, 0x50, 0x41, 0x51,                         // push rcx, rdx, r8, r9
+        0x48, 0x81, 0xEC, 0x88, 0x00, 0x00, 0x00,                   // sub rsp, 0x88 (rsp 16-aligned)
+        0xF3, 0x0F, 0x7F, 0x44, 0x24, 0x20,                         // movdqu [rsp+0x20], xmm0
+        0xF3, 0x0F, 0x7F, 0x4C, 0x24, 0x30,                         // movdqu [rsp+0x30], xmm1
+        0xF3, 0x0F, 0x7F, 0x54, 0x24, 0x40,                         // movdqu [rsp+0x40], xmm2
+        0xF3, 0x0F, 0x7F, 0x5C, 0x24, 0x50,                         // movdqu [rsp+0x50], xmm3
+        0xF3, 0x0F, 0x7F, 0x64, 0x24, 0x60,                         // movdqu [rsp+0x60], xmm4
+        0xF3, 0x0F, 0x7F, 0x6C, 0x24, 0x70,                         // movdqu [rsp+0x70], xmm5
+        0xB9, 0, 0, 0, 0,                                           // mov ecx, slot
+        0x48, 0x8B, 0x94, 0x24, 0xA8, 0x00, 0x00, 0x00,             // mov rdx, [rsp+0xa8] (return address)
+        0x4C, 0x8B, 0x84, 0x24, 0xA0, 0x00, 0x00, 0x00,             // mov r8, [rsp+0xa0] (saved rcx)
+        0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,                         // mov rax, CountRecord
+        0xFF, 0xD0,                                                 // call rax
+        0xF3, 0x0F, 0x6F, 0x44, 0x24, 0x20,                         // movdqu xmm0, [rsp+0x20]
+        0xF3, 0x0F, 0x6F, 0x4C, 0x24, 0x30,                         // movdqu xmm1, [rsp+0x30]
+        0xF3, 0x0F, 0x6F, 0x54, 0x24, 0x40,                         // movdqu xmm2, [rsp+0x40]
+        0xF3, 0x0F, 0x6F, 0x5C, 0x24, 0x50,                         // movdqu xmm3, [rsp+0x50]
+        0xF3, 0x0F, 0x6F, 0x64, 0x24, 0x60,                         // movdqu xmm4, [rsp+0x60]
+        0xF3, 0x0F, 0x6F, 0x6C, 0x24, 0x70,                         // movdqu xmm5, [rsp+0x70]
+        0x48, 0x81, 0xC4, 0x88, 0x00, 0x00, 0x00,                   // add rsp, 0x88
+        0x41, 0x59, 0x41, 0x58, 0x5A, 0x59,                         // pop r9, r8, rdx, rcx
+        0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,                         // jmp [rip]
+        0, 0, 0, 0, 0, 0, 0, 0,                                     // trampoline
+    };
+    auto put = [&](size_t at, uint64_t v, size_t n) { memcpy(&c[at], &v, n); };
+    const size_t movEcx = 6 + 7 + 6 * 6;
+    put(movEcx + 1, slot, 4);
+    const size_t movRax = movEcx + 5 + 8 + 8;
+    put(movRax + 2, reinterpret_cast<uint64_t>(&CountRecord), 8);
+    put(c.size() - 8, reinterpret_cast<uint64_t>(trampoline), 8);
+    memcpy(p, c.data(), c.size());
+}
+
+bool CountAdd(uintptr_t target, std::string& err)
+{
+    for (int i = 0; i < g_countN; ++i)
+    {
+        if (g_count[i].target == target)
+        {
+            return true;
+        }
+    }
+    if (g_countN >= kCountSlots)
+    {
+        err = "all slots used";
+        return false;
+    }
+    if (g_countThunks == nullptr)
+    {
+        g_countThunks = static_cast<uint8_t*>(VirtualAlloc(nullptr, kCountSlots * kThunkSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        if (g_countThunks == nullptr)
+        {
+            err = "VirtualAlloc failed";
+            return false;
+        }
+    }
+    const int slot = g_countN;
+    uint8_t* thunk = g_countThunks + slot * kThunkSize;
+    void* trampoline = nullptr;
+    MH_STATUS st = MH_CreateHook(reinterpret_cast<void*>(target), thunk, &trampoline);
+    if (st != MH_OK)
+    {
+        err = std::string("MinHook create: ") + MH_StatusToString(st);
+        return false;
+    }
+    WriteCountThunk(thunk, slot, trampoline);
+    FlushInstructionCache(GetCurrentProcess(), thunk, kThunkSize);
+    g_count[slot].target = target;
+    g_countN = slot + 1;
+    st = MH_EnableHook(reinterpret_cast<void*>(target));
+    if (st != MH_OK)
+    {
+        err = std::string("MinHook enable: ") + MH_StatusToString(st);
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+void CountCommand(ConsoleContext& cc)
+{
+    InitImage();
+    std::vector<std::string> args = Args(cc);
+    if (!args.empty() && args[0] == "reset")
+    {
+        for (int i = 0; i < g_countN; ++i)
+        {
+            g_count[i].calls = 0;
+            for (int k = 0; k < kCountCallers; ++k)
+            {
+                g_count[i].callerCalls[k] = 0;
+            }
+        }
+        KYBER_LOG(LogLevel::Info, "[Count] counters reset (" << g_countN << " functions)");
+        cc << "Count reset";
+        return;
+    }
+    for (const std::string& a : args)
+    {
+        uintptr_t addr = 0;
+        bool ok = false;
+        if (a.rfind("exe+", 0) == 0)
+        {
+            ok = ParseNum(a.substr(4), addr);
+            addr += g_imgLo;
+        }
+        else
+        {
+            ok = ParseNum(a, addr);
+        }
+        if (!ok || !InImage(addr))
+        {
+            KYBER_LOG(LogLevel::Warning, "[Count] " << a << ": not an address in the exe (exe+<off> or 0x<addr>)");
+            continue;
+        }
+        std::string err;
+        if (CountAdd(addr, err))
+        {
+            KYBER_LOG(LogLevel::Info, "[Count] counting " << ExeRel(addr));
+        }
+        else
+        {
+            KYBER_LOG(LogLevel::Warning, "[Count] " << ExeRel(addr) << ": " << err);
+        }
+    }
+    if (!args.empty())
+    {
+        cc << "Count: " << g_countN << " functions";
+        return;
+    }
+    for (int i = 0; i < g_countN; ++i)
+    {
+        CountSlot& s = g_count[i];
+        std::vector<std::pair<long long, uintptr_t>> by;
+        for (int k = 0; k < kCountCallers; ++k)
+        {
+            uintptr_t c = s.callers[k].load();
+            if (c != 0 && s.callerCalls[k].load() > 0)
+            {
+                by.push_back({ s.callerCalls[k].load(), c });
+            }
+        }
+        std::sort(by.rbegin(), by.rend());
+        std::ostringstream line;
+        line << "[Count] " << ExeRel(s.target) << ": " << s.calls.load() << " calls";
+        if (s.calls.load() > 0)
+        {
+            line << ", last this " << Hex(s.lastSelf.load()) << ", from";
+            for (auto& [n, c] : by)
+            {
+                line << " " << (InImage(c) ? ExeRel(c) : Hex(c)) << " x" << n;
+            }
+        }
+        KYBER_LOG(LogLevel::Info, line.str());
+    }
+    if (g_countN == 0)
+    {
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.Count exe+<off> [...] (start counting) | Auric.Count (list) | Auric.Count reset");
+    }
+    cc << "Count: " << g_countN << " functions";
 }
 
 void InstallInspectHooks()
