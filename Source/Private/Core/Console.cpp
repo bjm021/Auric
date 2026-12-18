@@ -535,6 +535,7 @@ void BotsCommand(ConsoleContext& cc)
     }
     auto& players = ctx->m_serverPlayerManager->m_players;
     int alive = 0, total = 0;
+    int perTeam[5] = {}, alivePerTeam[5] = {};
     for (size_t i = 0; i < players.size() && i < 64; ++i)
     {
         ServerPlayer* p = players[i];
@@ -546,10 +547,12 @@ void BotsCommand(ConsoleContext& cc)
             continue;
         }
         ++total;
+        if (team >= 0 && team < 5) ++perTeam[team];
         float pos[3];
         if (character != nullptr && ReadPosRaw(character, g_posPtrOffset, g_posOffset, pos))
         {
             ++alive;
+            if (team >= 0 && team < 5) ++alivePerTeam[team];
             // soldier +0x1d8 -> WSServerSoldierHealthComponent: health +0x20, max health +0x24
             float health[3] = {};
             bool hasHealth = ReadPosRaw(character, 0x1d8, 0x20, health);
@@ -557,7 +560,8 @@ void BotsCommand(ConsoleContext& cc)
                       << " z=" << pos[2] << " hp=" << (hasHealth ? health[0] : -1.0f) << "/" << (hasHealth ? health[1] : -1.0f));
         }
     }
-    KYBER_LOG(LogLevel::Info, "[Bots] " << total << " bots, " << alive << " spawned");
+    KYBER_LOG(LogLevel::Info, "[Bots] " << total << " bots, " << alive << " spawned; team 1: " << perTeam[1] << " (" << alivePerTeam[1]
+              << " spawned), team 2: " << perTeam[2] << " (" << alivePerTeam[2] << " spawned)" << (perTeam[0] + perTeam[3] + perTeam[4] ? ", other teams too" : ""));
     cc << total << " bots, " << alive << " spawned (positions in the Auric log)";
 }
 
