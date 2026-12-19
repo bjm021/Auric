@@ -63,11 +63,17 @@ Program::Program(HMODULE module)
     freopen_s(&pFile, "CONOUT$", "w", stdout);
 
     // ANSI Colors
-    HANDLE stdoutHandle = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD dwMode;
-    GetConsoleMode(stdoutHandle, &dwMode);
-    dwMode |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
-    SetConsoleMode(stdoutHandle, dwMode);
+    // The console itself, not GetStdHandle: a game started by a launcher with redirected output (Maxima)
+    // inherits that handle, and the color mode then never reached this window (raw escape codes).
+    HANDLE stdoutHandle = CreateFileA("CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      nullptr, OPEN_EXISTING, 0, nullptr);
+    DWORD dwMode = 0;
+    if (stdoutHandle != INVALID_HANDLE_VALUE)
+    {
+        GetConsoleMode(stdoutHandle, &dwMode);
+        SetConsoleMode(stdoutHandle, dwMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        CloseHandle(stdoutHandle);
+    }
 
     // No QuickEdit: a click into this window starts a text selection, which blocks every write to
     // it, so the next log line from a game thread freezes the whole game until the selection ends.
@@ -104,12 +110,15 @@ DWORD WINAPI Program::InitializationThread()
     KYBER_LOG(LogLevel::Info, "|__\\__|\\____|\\____||____| \\  //   ");
     KYBER_LOG(LogLevel::Info, "                           ///    ");
 
-    Initialize();
-
+    // Create the objects before Initialize() switches the hooks on: injected early (Maxima, at the first
+    // LSX message) the game changes client state within this window, and ClientChangeStateHk then
+    // wrote through a still-null m_client (crash at Kyber.dll+0x7b4b7). At the menu nothing fired here.
     m_entityManager = new EntityManager();
 
     m_client = new Client();
     m_server = new Server();
+
+    Initialize();
 
     KYBER_LOG(LogLevel::Info, "Initialized Kyber v" << KYBER_VERSION);
     KYBER_LOG(LogLevel::Warning, "Press [INSERT] on your Keyboard to use Kyber!");

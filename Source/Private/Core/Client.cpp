@@ -20,8 +20,6 @@ Client::Client()
     : m_clientState(ClientState_None)
     , m_socketManager(new SocketManager(ProtocolDirection::Serverbound, SocketSpawnInfo(false, "", "")))
 {
-   SetEngineString(Settings<OnlineSettings>("Online")->MatchmakingScenario, "DevUltraQuick");
-
     KYBER_LOG(LogLevel::Info, "[Client] Initializing");
 }
 
@@ -197,8 +195,12 @@ void Client::ChangeState(ClientState newState)
 }
 
 void Client::Initialize()
-{ 
-	InitializeHooks(); 
+{
+    InitializeHooks();
+
+    // Not in the constructor: Settings<> goes through GetSettingsObjectHk, which needs the hooks (the
+    // constructor now runs before them, see Program::InitializationThread).
+    SetEngineString(Settings<OnlineSettings>("Online")->MatchmakingScenario, "DevUltraQuick");
 }
 
 // clang-format off
