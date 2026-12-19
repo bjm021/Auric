@@ -77,6 +77,25 @@ public:
     // Set from the console thread; consumed on the server thread in ServerUpdateGameHk.
     std::atomic<bool> m_endLevelRequested{ false };
 
+    // The human's team (1 Rebels, 2 Empire). Auric.LoadLevel ... team=<n> requests it for the first round;
+    // AdjustBotCounts then decides it for every round (sides swap) and arms m_humanTeamPending. MP modes have no
+    // faction screen: until the human first spawns in the round, EnforceHumanTeam (per server tick) keeps them on it,
+    // also against the game's own swap at "Next Match".
+    std::atomic<int> m_humanTeam{ 0 };
+    std::atomic<bool> m_humanTeamPending{ false };
+    int m_roundTeam = 0; // the human's team in the round now loading/playing (server thread); sides swap per round
+    void EnforceHumanTeam();
+
+    // Called for each AIPlayerProviderData before its provider is created, i.e. once per round as it loads. It
+    // decides the human's team for the round: the requested one on the first load after Auric.LoadLevel team=<n>
+    // (or team 1), then the other side each round (real MP swapped sides; the game swaps the human itself only
+    // at "Next Match", after the bots are created, which left the bot counts and the client's view of already
+    // spawned bots on the old sides). It arms EnforceHumanTeam for that team and sets the counts: the data holds a
+    // full team of bots per side (MP: team size + the 2 slots the provider keeps free); one bot comes off the
+    // human's team. Original values are kept per data object, so a reload does not subtract twice. Not on Skirmish
+    // maps (there the human takes one of the slots).
+    void AdjustBotCounts(void* data);
+
     // Idle kick (WSGameSettings.NoInteractivity*) is disabled while hosting and restored on Stop().
     void DisableIdleKick();
     void EnforceIdleKickOff();

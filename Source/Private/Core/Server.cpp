@@ -19,6 +19,8 @@
 #include <sstream>
 #include <stdio.h>
 #include <thread>
+#include <unordered_map>
+#include <vector>
 
 #define OFFSET_SERVER_CONSTRUCTOR HOOK_OFFSET(0x140A53D80)
 #define OFFSET_SERVER_START HOOK_OFFSET(0x140A5C960)
@@ -28,6 +30,9 @@
 // Server inactivity check (this, deltaTime): kicks players idle longer than the WSGameSettings
 // NoInteractivity* timeouts. Void; all its early exits jump straight to the epilogue.
 #define OFFSET_SERVER_IDLECHECK HOOK_OFFSET(0x1411CA780)
+// ServerPlayer::SetTeam (this, teamId): the game calls it for every player when a round loads (bots from
+// exe+0x3b7b5e); it puts the human back on team 1. Hooked so that assignment gives the round's team (Server.h).
+#define OFFSET_SERVERPLAYER_SETTEAM HOOK_OFFSET(0x140ACBED0)
 
 namespace Kyber
 {
@@ -250,6 +255,198 @@ __int64 CreateServerBackendHk(BackendType backendType, __int64 serverArena, __in
     return trampoline(newBackendType, serverArena, configuration);
 }
 
+// --- the human's team and the bot counts that follow from it (see Server.h) ---
+
+// First non-AI player, or null. Guarded: the player list is read on the server thread while players come and go.
+static ServerPlayer* FirstHumanGuarded(ServerPlayer** players, size_t count)
+{
+    __try
+    {
+        for (size_t i = 0; i < count; ++i)
+        {
+            if (players[i] != nullptr && !players[i]->IsAI())
+            {
+                return players[i];
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+    return nullptr;
+}
+
+static bool HumanStateGuarded(ServerPlayer* p, uint32_t* team, bool* spawned)
+{
+    __try
+    {
+        *team = p->GetTeam();
+        *spawned = p->GetCharacterEntity() != nullptr;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+static ServerPlayer* FirstHuman()
+{
+    ServerGameContext* ctx = ServerGameContext::Get();
+    if (ctx == nullptr || ctx->m_serverPlayerManager == nullptr)
+    {
+        return nullptr;
+    }
+    auto& players = ctx->m_serverPlayerManager->m_players;
+    size_t count = players.size();
+    if (count == 0 || count > 64)
+    {
+        return nullptr;
+    }
+    return FirstHumanGuarded(players.data(), count);
+}
+
+static bool IsHumanGuarded(ServerPlayer* p)
+{
+    __try
+    {
+        return p != nullptr && !p->IsAI();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+// The game's own team assignment of the human (round load, "Next Match") gives the round's team while it is
+// still to be applied, so the human never changes team after the round's bots exist.
+void ServerPlayerSetTeamHk(ServerPlayer* player, int team)
+{
+    static const auto trampoline = HookManager::Call(ServerPlayerSetTeamHk);
+    Server* server = g_program ? g_program->m_server : nullptr;
+    if (server != nullptr && server->m_running && server->m_humanTeamPending.load() && IsHumanGuarded(player))
+    {
+        int want = server->m_humanTeam.load();
+        if ((want == 1 || want == 2) && team != want)
+        {
+            KYBER_LOG(LogLevel::Info, "[Team] game assigns " << (player->m_name ? player->m_name : "?") << " team " << team
+                                                                << ", round's team is " << want);
+            team = want;
+        }
+    }
+    trampoline(player, team);
+}
+
+void Server::EnforceHumanTeam()
+{
+    int want = m_humanTeam.load();
+    if (!m_humanTeamPending.load() || (want != 1 && want != 2))
+    {
+        return;
+    }
+    ServerPlayer* human = FirstHuman();
+    uint32_t team = 0;
+    bool spawned = false;
+    if (human == nullptr || !HumanStateGuarded(human, &team, &spawned))
+    {
+        return;
+    }
+    if (spawned)
+    {
+        // first spawn of this level: from here on the game handles teams (e.g. the swap between rounds)
+        m_humanTeamPending = false;
+        KYBER_LOG(LogLevel::Info, "[Team] " << (human->m_name ? human->m_name : "?") << " spawned on team " << team);
+        return;
+    }
+    if (team != (uint32_t)want)
+    {
+        human->SetTeam(want);
+        KYBER_LOG(LogLevel::Info, "[Team] " << (human->m_name ? human->m_name : "?") << ": team " << team << " -> " << want);
+    }
+}
+
+// AIPlayerProviderData: Teams +0x20 = array of AIPlayerProviderTeam {TeamId, HighPrioCount, MediumPrioCount,
+// LowPrioCount} (0x10 each), element count 4 bytes before the first element (checked in memory).
+static bool ReadProviderTeams(void* data, uint32_t** teams, uint32_t* count)
+{
+    __try
+    {
+        uint8_t* p = *reinterpret_cast<uint8_t**>(reinterpret_cast<uint8_t*>(data) + 0x20);
+        if (p == nullptr)
+        {
+            return false;
+        }
+        *teams = reinterpret_cast<uint32_t*>(p);
+        *count = *reinterpret_cast<uint32_t*>(p - 4);
+        return *count > 0 && *count <= 8;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+void Server::AdjustBotCounts(void* data)
+{
+    if (!m_running || IsSkirmishLevel(m_currentLevel))
+    {
+        return;
+    }
+    uint32_t* teams = nullptr;
+    uint32_t count = 0;
+    if (!ReadProviderTeams(data, &teams, &count))
+    {
+        return;
+    }
+
+    // The human's team for this round: the requested one on the first load after Auric.LoadLevel team=<n>, else
+    // the other side from last round (team 1 if there was none).
+    int human;
+    const char* source;
+    int requested = m_humanTeam.load();
+    if (m_humanTeamPending.load() && (requested == 1 || requested == 2))
+    {
+        human = requested;
+        source = "requested";
+    }
+    else if (m_roundTeam == 1 || m_roundTeam == 2)
+    {
+        human = 3 - m_roundTeam;
+        source = "sides swap after the round";
+    }
+    else
+    {
+        human = 1;
+        source = "first round, default";
+    }
+    m_roundTeam = human;
+    m_humanTeam = human;
+    m_humanTeamPending = true; // EnforceHumanTeam puts the human there before their first spawn of the round
+
+    static std::mutex s_mutex;
+    static std::unordered_map<void*, std::vector<uint32_t>> s_originals;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    std::vector<uint32_t>& original = s_originals[data];
+    if (original.size() != count)
+    {
+        original.clear();
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            original.push_back(teams[i * 4 + 1]);
+        }
+    }
+    std::ostringstream log;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        uint32_t teamId = teams[i * 4];
+        uint32_t full = original[i];
+        uint32_t bots = (int)teamId == human && full > 0 ? full - 1 : full;
+        teams[i * 4 + 1] = bots;
+        log << " team " << teamId << ": " << bots << (bots != full ? " (one off for the human)" : "");
+    }
+    KYBER_LOG(LogLevel::Info, "[Team] human on team " << human << " (" << source << "), bot provider counts:" << log.str());
+}
+
 // Overriding the timeouts alone is not enough: the engine re-applies the data values mid-match
 // (seen when a map section streams in), and a check running in that window kicked an idle joiner
 // 150 ms later. While hosting, the check is skipped entirely.
@@ -276,6 +473,7 @@ void ServerUpdateGameHk(void* inst, const void* params)
     {
         server->EnforceIdleKickOff();
         server->EnforceNetworkTimeouts();
+        server->EnforceHumanTeam();
     }
     if (server != nullptr && server->m_endLevelRequested.exchange(false))
     {
@@ -296,6 +494,7 @@ HookTemplate server_hook_offsets[] = {
     { OFFSET_CREATESERVERBACKEND, CreateServerBackendHk },
     { OFFSET_SERVERUPDATEGAME, ServerUpdateGameHk},
     { OFFSET_SERVER_IDLECHECK, ServerIdleCheckHk },
+    { OFFSET_SERVERPLAYER_SETTEAM, ServerPlayerSetTeamHk },
 };
 
 void Server::InitializeGameHooks()

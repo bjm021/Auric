@@ -847,9 +847,28 @@ void ListModesCommand(ConsoleContext& cc)
 void LoadLevelCommand(ConsoleContext& cc)
 {
     std::vector<std::string> args = ConsoleArgs(cc);
+    // team=<1|2> anywhere: the human's team in this level (MP modes have no faction screen), see Server::m_humanTeam
+    int team = 0;
+    for (auto it = args.begin(); it != args.end();)
+    {
+        if (it->rfind("team=", 0) == 0)
+        {
+            team = atoi(it->c_str() + 5);
+            it = args.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    if (team != 0 && team != 1 && team != 2)
+    {
+        KYBER_LOG(LogLevel::Warning, "LoadLevel: team must be 1 (Rebels) or 2 (Empire)");
+        return;
+    }
     if (args.size() < 2)
     {
-        KYBER_LOG(LogLevel::Warning, "Usage: Auric.LoadLevel <Level> <GameMode> [StartPoint] [Difficulty], e.g. Auric.LoadLevel Clouds_01 WalkerAssault");
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.LoadLevel <Level> <GameMode> [StartPoint] [Difficulty] [team=<1|2>], e.g. Auric.LoadLevel Clouds_04 HeroAssault team=2");
         return;
     }
     std::string levelPath = ResolveLevelPath(args[0]);
@@ -868,6 +887,12 @@ void LoadLevelCommand(ConsoleContext& cc)
     }
 
     Server* server = g_program->m_server;
+    if (team != 0)
+    {
+        server->m_humanTeam = team;
+        server->m_humanTeamPending = true;
+        KYBER_LOG(LogLevel::Info, "[Team] you play on team " << team << (team == 1 ? " (Rebels)" : " (Empire)"));
+    }
     LevelStart start = MakeLevelStart(levelPath, gamemode, startPoint, difficulty);
     server->ClearQueuedLoad();
     if (server->m_running)
@@ -915,7 +940,7 @@ Console::Console()
 
     RegisterConsoleCommand(&ExtentDebug, "ExtentDebug", "");
     RegisterConsoleCommand(&IncreaseChargeAmount, "IncreaseCharges", "<Player> <NumCharges>");
-    RegisterConsoleCommand(&LoadLevelCommand, "LoadLevel", "<Level> <GameMode> [StartPoint] [Difficulty]");
+    RegisterConsoleCommand(&LoadLevelCommand, "LoadLevel", "<Level> <GameMode> [StartPoint] [Difficulty] [team=<1|2>]");
     RegisterConsoleCommand(&EndLevelCommand, "EndLevel", "Complete the current level (triggers map rotation)");
     RegisterConsoleCommand(&AddMapCommand, "AddMap", "<Level> <GameMode>: append to the map rotation");
     RegisterConsoleCommand(&RemoveMapCommand, "RemoveMap", "<Number>: remove from the map rotation");

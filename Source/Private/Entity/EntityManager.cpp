@@ -9,6 +9,7 @@
 #include <SDK/Funcs.h>
 #include <SDK/SDK.h>
 
+#include <cstring>
 #include <iostream>
 
 #define ENTITYFACTORY_INTERNALCREATEENTITY HOOK_OFFSET(0x14089EE60)
@@ -238,6 +239,12 @@ void* EntityFactory_InternalCreateEntityHk(void* params, void* datacontext)
     static const auto trampoline = HookManager::Call(EntityFactory_InternalCreateEntityHk);
     DataContainer* data = *(DataContainer**)((__int64)params + 0xD0);
     const char* name = data->getType()->getName();
+
+    // Besh: the bot provider reads its team counts when it is created; adjust them for the human's team first.
+    if (g_program->m_server != nullptr && name != nullptr && strcmp(name, "AIPlayerProviderData") == 0)
+    {
+        g_program->m_server->AdjustBotCounts(data);
+    }
 
     if (g_program->m_entityManager != nullptr)
     {
