@@ -664,6 +664,19 @@ void TestCommand(ConsoleContext& cc)
     g_program->m_server->Start("XP2/Levels/Clouds/Clouds_01/Clouds_01", "WalkerAssault", 40, SocketSpawnInfo(false, "", ""));
 }
 
+// Lists the message types dispatched in the last N seconds (default 10), oldest first, from the ring the
+// dispatch hook keeps (per-frame noise filtered). For finding what the game sends when the player acts.
+void MessagesCommand(ConsoleContext& cc)
+{
+    std::vector<std::string> args = ConsoleArgs(cc);
+    double seconds = args.empty() ? 10.0 : atof(args[0].c_str());
+    if (seconds <= 0)
+    {
+        seconds = 10.0;
+    }
+    DumpRecentMessages("now", static_cast<uint64_t>(seconds * 1000));
+}
+
 void EndLevelCommand(ConsoleContext& cc)
 {
     if (!g_program->m_server->m_running)
@@ -942,6 +955,7 @@ Console::Console()
     RegisterConsoleCommand(&IncreaseChargeAmount, "IncreaseCharges", "<Player> <NumCharges>");
     RegisterConsoleCommand(&LoadLevelCommand, "LoadLevel", "<Level> <GameMode> [StartPoint] [Difficulty] [team=<1|2>]");
     RegisterConsoleCommand(&EndLevelCommand, "EndLevel", "Complete the current level (triggers map rotation)");
+    RegisterConsoleCommand(&MessagesCommand, "Messages", "[seconds]: message types dispatched in the last seconds (default 10)");
     RegisterConsoleCommand(&AddMapCommand, "AddMap", "<Level> <GameMode>: append to the map rotation");
     RegisterConsoleCommand(&RemoveMapCommand, "RemoveMap", "<Number>: remove from the map rotation");
     RegisterConsoleCommand(&ClearMapsCommand, "ClearMaps", "Empty the map rotation");
