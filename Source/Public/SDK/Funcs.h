@@ -9,6 +9,11 @@ namespace Kyber
 {
 
 TL_DECLARE_FUNC(0x1412716D0, void, ServerMapSequencer_LoadNextLevel, NextLevelInfo a1);
+// ClientPlayerSwitchTeamMessage (0x40 bytes: ClientPlayer* at +0x30, the old team at +0x38): the client sends it
+// itself (exe+0x8faf20) when a player's team changes, executing it on a stack object (no destructor) with
+// MessageManager_Execute(ClientGameContext + 0x10, msg). Local-player HUD entities only re-read the team on it.
+TL_DECLARE_FUNC(0x141DF42E0, void*, ClientPlayerSwitchTeamMessage_Ctor, void* self);
+TL_DECLARE_FUNC(0x1401A5290, void, MessageManager_Execute, void* messageManager, void* message);
 // ServerLevelControlEntity's handler for its level-complete event (reached from its onEvent, exe+0xAD2F40,
 // event hash 0x56203A8A). Sends NetworkMetricsLevelCompleteMessage to clients, then executes
 // ServerLevelCompletedMessage locally. Does not use 'self'. Call on the server thread.
