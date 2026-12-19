@@ -241,6 +241,10 @@ void* EntityFactory_InternalCreateEntityHk(void* params, void* datacontext)
     const char* name = data->getType()->getName();
 
     // Besh: the bot provider reads its team counts when it is created; adjust them for the human's team first.
+    if (g_program->m_server != nullptr && name != nullptr && strcmp(name, "BoolEntityData") == 0)
+    {
+        g_program->m_server->ApplyHumanTeamMarker(data);
+    }
     if (g_program->m_server != nullptr && name != nullptr && strcmp(name, "AIPlayerProviderData") == 0)
     {
         g_program->m_server->AdjustBotCounts(data);

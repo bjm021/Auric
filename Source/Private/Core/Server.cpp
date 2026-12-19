@@ -83,6 +83,7 @@ void Server::Start(const char* level, const char* mode, int maxPlayers, SocketSp
     m_socketSpawnInfo = info;
     m_currentLevel = level;
     m_currentMode = mode;
+    NewRound();
 
     DisableIdleKick();
 
@@ -118,6 +119,7 @@ void Server::LoadLevel(const char* level, const char* mode, const char* startpoi
     InitLevelSetup(&levelSetup, level, mode, startpoint, difficulty);
     m_currentLevel = level;
     m_currentMode = mode ? mode : "";
+    NewRound();
     ServerLoadLevelMessage_post(&levelSetup, true, true);
 }
 
@@ -386,6 +388,75 @@ static bool ReadProviderTeams(void* data, uint32_t** teams, uint32_t* count)
     }
 }
 
+void Server::NewRound()
+{
+    std::lock_guard<std::mutex> lock(m_roundMutex);
+    ++m_roundGen;
+}
+
+int Server::RoundHumanTeam(const char** source)
+{
+    std::lock_guard<std::mutex> lock(m_roundMutex);
+    if (m_decidedGen != m_roundGen)
+    {
+        // The human's team for this round: the requested one on the first load after Auric.LoadLevel team=<n>,
+        // else the other side from last round (team 1 if there was none).
+        int requested = m_humanTeam.load();
+        int human;
+        if (m_humanTeamPending.load() && (requested == 1 || requested == 2))
+        {
+            human = requested;
+            m_decidedSource = "requested";
+        }
+        else if (m_roundTeam == 1 || m_roundTeam == 2)
+        {
+            human = 3 - m_roundTeam;
+            m_decidedSource = "sides swap after the round";
+        }
+        else
+        {
+            human = 1;
+            m_decidedSource = "first round, default";
+        }
+        m_roundTeam = human;
+        m_humanTeam = human;
+        m_humanTeamPending = true; // EnforceHumanTeam puts the human there before their first spawn of the round
+        m_decidedGen = m_roundGen;
+    }
+    if (source != nullptr)
+    {
+        *source = m_decidedSource;
+    }
+    return m_roundTeam;
+}
+
+#define HUMAN_IMPERIAL_MARKER 0xB36FFF
+
+static bool MarkerFlagsGuarded(void* data, uint32_t* flags)
+{
+    __try
+    {
+        *flags = *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(data) + 0x10); // DataBusPeer::Flags
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+void Server::ApplyHumanTeamMarker(void* data)
+{
+    uint32_t flags = 0;
+    if (!m_running || !MarkerFlagsGuarded(data, &flags) || (flags & 0xFFFFFF) != HUMAN_IMPERIAL_MARKER)
+    {
+        return;
+    }
+    bool imperial = RoundHumanTeam() == 2;
+    *(reinterpret_cast<uint8_t*>(data) + 0x1C) = imperial ? 1 : 0; // BoolEntityData::DefaultValue
+    KYBER_LOG(LogLevel::Info, "[Team] bot logic marker: human plays " << (imperial ? "Imperial" : "Rebel"));
+}
+
 void Server::AdjustBotCounts(void* data)
 {
     if (!m_running || IsSkirmishLevel(m_currentLevel))
@@ -399,29 +470,8 @@ void Server::AdjustBotCounts(void* data)
         return;
     }
 
-    // The human's team for this round: the requested one on the first load after Auric.LoadLevel team=<n>, else
-    // the other side from last round (team 1 if there was none).
-    int human;
-    const char* source;
-    int requested = m_humanTeam.load();
-    if (m_humanTeamPending.load() && (requested == 1 || requested == 2))
-    {
-        human = requested;
-        source = "requested";
-    }
-    else if (m_roundTeam == 1 || m_roundTeam == 2)
-    {
-        human = 3 - m_roundTeam;
-        source = "sides swap after the round";
-    }
-    else
-    {
-        human = 1;
-        source = "first round, default";
-    }
-    m_roundTeam = human;
-    m_humanTeam = human;
-    m_humanTeamPending = true; // EnforceHumanTeam puts the human there before their first spawn of the round
+    const char* source = "";
+    int human = RoundHumanTeam(&source);
 
     static std::mutex s_mutex;
     static std::unordered_map<void*, std::vector<uint32_t>> s_originals;

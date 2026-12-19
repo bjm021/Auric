@@ -86,6 +86,18 @@ public:
     int m_roundTeam = 0; // the human's team in the round now loading/playing (server thread); sides swap per round
     void EnforceHumanTeam();
 
+    // One round = one level load Auric starts (Start, LoadLevel, the level-completed rotation). RoundHumanTeam decides
+    // the human's team once per round, for whichever data asks first (bot provider, bot logic marker).
+    void NewRound();
+    int RoundHumanTeam(const char** source = nullptr);
+    // Bot logic marker (mods: clouds04_sabotage.py "human_imp"): a BoolEntityData with Flags id HUMAN_IMPERIAL_MARKER
+    // starts true when the human plays Imperial, so the bot logic can balance by the human's team.
+    void ApplyHumanTeamMarker(void* data);
+    std::mutex m_roundMutex;
+    uint32_t m_roundGen = 0;
+    uint32_t m_decidedGen = 0xFFFFFFFF;
+    const char* m_decidedSource = "";
+
     // Called for each AIPlayerProviderData before its provider is created, i.e. once per round as it loads. It
     // decides the human's team for the round: the requested one on the first load after Auric.LoadLevel team=<n>
     // (or team 1), then the other side each round (real MP swapped sides; the game swaps the human itself only

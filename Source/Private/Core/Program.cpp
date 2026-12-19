@@ -348,6 +348,7 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
         KYBER_LOG(LogLevel::Info, "Game ended, moving to next level");
 
         Server* server = g_program->m_server;
+        server->NewRound();
         GameSettings* gameSettings = Settings<GameSettings>("Game");
 
         // @TODO Research Game's Actual Map Rotation Implementation
