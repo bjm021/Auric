@@ -99,7 +99,7 @@ TL_DECLARE_FUNC(0x140A020D0, int, PhysicsRayQuery, void* world, const char* iden
 static void** const kServerPhysicsWorld = reinterpret_cast<void**>(0x142C16690);
 
 // Returns the hit count, or -1 if there is no world or the call faulted (logged by the caller).
-static int RawRayQuery(const float* from, const float* to, PhysicsRayHit* hits, int maxHits)
+static int RawRayQuery(const float* from, const float* to, PhysicsRayHit* hits, int maxHits, float radius = 0.f)
 {
     void* world = *kServerPhysicsWorld;
     if (world == nullptr)
@@ -117,11 +117,38 @@ static int RawRayQuery(const float* from, const float* to, PhysicsRayHit* hits, 
     }
     __try
     {
-        return PhysicsRayQuery(world, "Auric::navSample", 0, from, to, hits, 5, 8, maxHits, &exclusions, 0.f);
+        return PhysicsRayQuery(world, "Auric::navSample", 0, from, to, hits, 5, 8, maxHits, &exclusions, radius);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
         return -2;
+    }
+}
+
+// Auric.Ray <x0> <y0> <z0> <x1> <y1> <z1> [radius]: one ray (radius 0) or sphere cast between two points; logs
+// every hit with its normal. For the navmesh scan: does a cast that starts inside an object report it, and which
+// way does the normal of a surface hit from behind point?
+void RayCommand(ConsoleContext& cc)
+{
+    std::vector<std::string> args = ConsoleArgs(cc);
+    if (args.size() < 6)
+    {
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.Ray <x0> <y0> <z0> <x1> <y1> <z1> [radius=0]");
+        return;
+    }
+    alignas(16) float from[4] = { (float)atof(args[0].c_str()), (float)atof(args[1].c_str()), (float)atof(args[2].c_str()), 0.f };
+    alignas(16) float to[4] = { (float)atof(args[3].c_str()), (float)atof(args[4].c_str()), (float)atof(args[5].c_str()), 0.f };
+    float radius = args.size() > 6 ? (float)atof(args[6].c_str()) : 0.f;
+    PhysicsRayHit hits[4];
+    int n = RawRayQuery(from, to, hits, 4, radius);
+    KYBER_LOG(LogLevel::Info, "[Ray] (" << from[0] << "," << from[1] << "," << from[2] << ") -> (" << to[0] << "," << to[1] << ","
+              << to[2] << ") radius " << radius << ": " << n << " hit(s)");
+    for (int i = 0; i < n && i < 4; ++i)
+    {
+        const PhysicsRayHit& h = hits[i];
+        KYBER_LOG(LogLevel::Info, "[Ray] hit " << i << ": pos=(" << h.position[0] << "," << h.position[1] << "," << h.position[2]
+                  << ") normal=(" << h.normal[0] << "," << h.normal[1] << "," << h.normal[2] << ") id=" << h.id
+                  << " +24=" << h.unk24 << " +30=" << h.unk30);
     }
 }
 
@@ -170,6 +197,132 @@ void RayDownCommand(ConsoleContext& cc)
         y = lowest - 0.05f; // continue just below the lowest surface found
     }
     KYBER_LOG(LogLevel::Info, "[RayDown] done");
+}
+
+// Auric.NavSolid <x0> <z0> <x1> <z1> <step> <ystep> <ybottom> <ytop> <name>
+// Horizontal rays for the navmesh scan: a physics ray never reports a surface from inside an object (tested
+// 2026-12-20: sphere casts and up-rays starting inside a tank report nothing / a ceiling), so down-rays alone take
+// the floor under tall objects and walls for open floor. Rays along x and z, in both directions, through every
+// surface of the line (repeated just past each hit), at heights ybottom, ybottom+ystep, ... <= ytop: a face hit by
+// the forward ray and the next face hit by the backward ray bound a solid. Output %TEMP%\navsolid_<name>.bin:
+//   header: "BNV1", float x0, z0, step, ybottom, ystep, int32 nx, nz, ny
+//   axis 0 (rays along x): for iy, for iz: forward (+x) then backward (-x): uint16 count, count x float position
+//   axis 1 (rays along z): for iy, for ix: forward (+z) then backward (-z): uint16 count, count x float position
+// Synchronous on the game thread like NavSample.
+void NavSolidCommand(ConsoleContext& cc)
+{
+    std::vector<std::string> args = ConsoleArgs(cc);
+    if (args.size() < 9)
+    {
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.NavSolid <x0> <z0> <x1> <z1> <step> <ystep> <ybottom> <ytop> <name>");
+        return;
+    }
+    float x0 = (float)atof(args[0].c_str()), z0 = (float)atof(args[1].c_str());
+    float x1 = (float)atof(args[2].c_str()), z1 = (float)atof(args[3].c_str());
+    float step = (float)atof(args[4].c_str()), ystep = (float)atof(args[5].c_str());
+    float ybottom = (float)atof(args[6].c_str()), ytop = (float)atof(args[7].c_str());
+    std::string name = args[8];
+    if (step <= 0.01f || ystep <= 0.01f || x1 <= x0 || z1 <= z0 || ytop < ybottom)
+    {
+        KYBER_LOG(LogLevel::Warning, "[NavSolid] need x1>x0, z1>z0, ytop>=ybottom, steps>0.01");
+        return;
+    }
+    int32_t nx = (int32_t)((x1 - x0) / step) + 1, nz = (int32_t)((z1 - z0) / step) + 1;
+    int32_t ny = (int32_t)((ytop - ybottom) / ystep) + 1;
+
+    char tmp[MAX_PATH];
+    GetTempPathA(MAX_PATH, tmp);
+    std::string path = std::string(tmp) + "navsolid_" + name + ".bin";
+    FILE* f = fopen(path.c_str(), "wb");
+    if (f == nullptr)
+    {
+        KYBER_LOG(LogLevel::Error, "[NavSolid] cannot write " << path);
+        return;
+    }
+    fwrite("BNV1", 1, 4, f);
+    float hdr[5] = { x0, z0, step, ybottom, ystep };
+    fwrite(hdr, sizeof(float), 5, f);
+    fwrite(&nx, 4, 1, f);
+    fwrite(&nz, 4, 1, f);
+    fwrite(&ny, 4, 1, f);
+    KYBER_LOG(LogLevel::Info, "[NavSolid] " << nx << " x " << nz << " lines, " << ny << " heights -> " << path);
+
+    LARGE_INTEGER freq, t0, t1;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+    uint64_t rays = 0, faces = 0;
+    const float margin = 1.f;
+    std::vector<float> pos;
+    pos.reserve(1024);
+    // One line: axis 0 = along x at (y, z = c), axis 1 = along z at (y, x = c); dir +1 / -1.
+    auto castLine = [&](int axis, float y, float c, int dir) -> bool
+    {
+        pos.clear();
+        float lo = axis == 0 ? x0 - margin : z0 - margin;
+        float hi = axis == 0 ? x1 + margin : z1 + margin;
+        float t = dir > 0 ? lo : hi, end = dir > 0 ? hi : lo;
+        while (pos.size() < 4096 && (dir > 0 ? t < end : t > end))
+        {
+            alignas(16) float from[4] = { axis == 0 ? t : c, y, axis == 0 ? c : t, 0.f };
+            alignas(16) float to[4] = { axis == 0 ? end : c, y, axis == 0 ? c : end, 0.f };
+            PhysicsRayHit hits[4];
+            int n = RawRayQuery(from, to, hits, 4);
+            ++rays;
+            if (n < 0)
+            {
+                KYBER_LOG(LogLevel::Error, "[NavSolid] query failed (" << n << ")");
+                return false;
+            }
+            if (n == 0)
+            {
+                break;
+            }
+            float nearest = end;
+            for (int i = 0; i < n && i < 4; ++i)
+            {
+                float p = hits[i].position[axis == 0 ? 0 : 2];
+                if (dir > 0 ? p < nearest : p > nearest)
+                {
+                    nearest = p;
+                }
+            }
+            if (dir > 0 ? nearest <= t : nearest >= t)
+            {
+                break; // no progress
+            }
+            pos.push_back(nearest);
+            t = nearest + dir * 0.02f;
+        }
+        uint16_t count = (uint16_t)pos.size();
+        fwrite(&count, 2, 1, f);
+        if (count)
+        {
+            fwrite(pos.data(), 4, count, f);
+        }
+        faces += count;
+        return true;
+    };
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        for (int32_t iy = 0; iy < ny; ++iy)
+        {
+            float y = ybottom + iy * ystep;
+            int32_t lines = axis == 0 ? nz : nx;
+            for (int32_t i = 0; i < lines; ++i)
+            {
+                float c = axis == 0 ? z0 + i * step : x0 + i * step;
+                if (!castLine(axis, y, c, +1) || !castLine(axis, y, c, -1))
+                {
+                    fclose(f);
+                    return;
+                }
+            }
+        }
+    }
+    fclose(f);
+    QueryPerformanceCounter(&t1);
+    double secs = (double)(t1.QuadPart - t0.QuadPart) / freq.QuadPart;
+    KYBER_LOG(LogLevel::Info, "[NavSolid] done: " << rays << " rays, " << faces << " faces in " << secs << " s");
 }
 
 // Auric.NavSample <x0> <z0> <x1> <z1> <step> <name> [top] [bottom]
@@ -971,6 +1124,8 @@ Console::Console()
     RegisterConsoleCommand(&FindPosCommand, "FindPos", "Stand on the ground: find your position in memory (then Where / F8 work)");
     RegisterConsoleCommand(&SetPosOffsetCommand, "SetPosOffset", "<offset hex> [pointer offset hex]");
     RegisterConsoleCommand(&NavSampleCommand, "NavSample", "<x0> <z0> <x1> <z1> <step> <name>: scan surfaces on a grid to %TEMP%\\navsample_<name>.bin");
+    RegisterConsoleCommand(&NavSolidCommand, "NavSolid", "<x0> <z0> <x1> <z1> <step> <ystep> <ybottom> <ytop> <name>: horizontal ray scan for solids (navmesh)");
+    RegisterConsoleCommand(&RayCommand, "Ray", "<x0> <y0> <z0> <x1> <y1> <z1> [radius]: one ray or sphere cast, logs hits and normals");
     RegisterConsoleCommand(&RayDownCommand, "RayDown", "<x> <z> [top] [bottom]: list the surfaces below a point (physics ray)");
     RegisterConsoleCommand(&InspectCommand, "Inspect", "<me|bot<n>[.player]|0x<addr>> [+off|@off ...] [d=2] [n=32] [x]: dump an object via reflection to %TEMP%\\auric_inspect");
     RegisterConsoleCommand(&CountCommand, "Count", "[exe+<off> ...] | calls exe+<func> | reset | off: count calls of any function by caller (without argument: list the counts)");
