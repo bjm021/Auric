@@ -90,6 +90,9 @@ public:
     // the human's team once per round, for whichever data asks first (bot provider, bot logic marker).
     void NewRound();
     int RoundHumanTeam(const char** source = nullptr);
+    // The team RoundHumanTeam will decide for the next round (the requested one, else the other side), without
+    // deciding it: the loading screen shows that faction before the round's data loads.
+    int NextRoundHumanTeam();
     // Bot logic marker (mods: clouds04_sabotage.py "human_imp"): a BoolEntityData with Flags id HUMAN_IMPERIAL_MARKER
     // starts true when the human plays Imperial, so the bot logic can balance by the human's team.
     void ApplyHumanTeamMarker(void* data);

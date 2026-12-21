@@ -126,8 +126,9 @@ void Server::LoadLevel(const char* level, const char* mode, const char* startpoi
 
 void Server::LoadLevelStart(const LevelStart& start, const std::string& displayMode)
 {
-    // the game's multiplayer loading screen for this map and mode, as the lobby would set it
-    LoadingScreen::Show(start.level, displayMode, false);
+    // the game's multiplayer loading screen for this map and mode, as the lobby would set it, with the human's
+    // faction for the coming round
+    LoadingScreen::Show(start.level, displayMode, false, NextRoundHumanTeam());
     LoadLevel(start.level.c_str(), start.mode.c_str(), start.startPoint.c_str(), start.difficulty);
     m_currentMode = displayMode;
 }
@@ -395,6 +396,17 @@ void Server::NewRound()
 {
     std::lock_guard<std::mutex> lock(m_roundMutex);
     ++m_roundGen;
+}
+
+int Server::NextRoundHumanTeam()
+{
+    std::lock_guard<std::mutex> lock(m_roundMutex);
+    int requested = m_humanTeam.load();
+    if (m_humanTeamPending.load() && (requested == 1 || requested == 2))
+    {
+        return requested;
+    }
+    return m_roundTeam == 1 || m_roundTeam == 2 ? 3 - m_roundTeam : 1;
 }
 
 int Server::RoundHumanTeam(const char** source)

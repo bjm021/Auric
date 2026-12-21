@@ -117,6 +117,23 @@ std::vector<uintptr_t> Array(uintptr_t field)
     return out;
 }
 
+// The local player's team in the lobby info: the loading screen draws that faction's symbol (see SDK.h).
+void SetLobbyTeam(int team)
+{
+    ClientLobbyInformation* lobby = ClientLobbyInformation::Get();
+    if (lobby == nullptr)
+    {
+        return;
+    }
+    __try
+    {
+        lobby->LocalTeam() = team;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
 std::string BaseName(const std::string& path)
 {
     size_t slash = path.find_last_of('/');
@@ -286,7 +303,7 @@ void Prepare()
     }
 }
 
-bool Show(const std::string& level, const std::string& mode, bool queueIfNotReady)
+bool Show(const std::string& level, const std::string& mode, bool queueIfNotReady, int team)
 {
     bool frontend = _stricmp(level.c_str(), "frontend") == 0; // the start-up screen, no map (before a join)
     uintptr_t asset = frontend ? g_frontendAsset.load() : g_asset.load();
@@ -297,7 +314,7 @@ bool Show(const std::string& level, const std::string& mode, bool queueIfNotRead
         if (queueIfNotReady)
         {
             std::lock_guard<std::mutex> lock(g_pendingLock);
-            g_pending = level + " " + mode;
+            g_pending = level + " " + mode + " team=" + std::to_string(team);
         }
         Prepare();
         if (queueIfNotReady)
@@ -345,11 +362,13 @@ bool Show(const std::string& level, const std::string& mode, bool queueIfNotRead
     }
     int state = -1;
     Read(reinterpret_cast<uintptr_t>(manager) + 0x10, state);
+    // before the screen's Lua fills its tables (once, as it shows)
+    SetLobbyTeam(team == 1 || team == 2 ? team : 0);
     SetLevel(uiData, reinterpret_cast<void*>(levelInfo), reinterpret_cast<void*>(modeInfo));
     SetTips(uiData, reinterpret_cast<void*>(Ptr(loadData + 0x38)));
     Activate(manager, reinterpret_cast<void*>(loadData), playUntilEntityCall, nullptr);
     KYBER_LOG(LogLevel::Info, "[LoadingScreen] " << Str(Ptr(levelInfo + 0x18)) << " / " << Str(Ptr(modeInfo + 0x20))
-              << " (manager state " << state << (state == 6 ? ": shown now" : ": used by the next level load") << ")");
+              << (team == 1 ? ", Rebels" : team == 2 ? ", Empire" : "") << " (manager state " << state << (state == 6 ? ": shown now" : ": used by the next level load") << ")");
     return true;
 }
 } // namespace LoadingScreen
@@ -427,13 +446,21 @@ void OnServerLevel(const char* level, const char* mode)
 void LoadingScreenCommand(ConsoleContext& cc)
 {
     std::vector<std::string> args;
+    int team = -1; // team=<0|1|2>: the faction the screen shows; without it, the hosting server's next round
     if (cc.rawArguments != nullptr)
     {
         std::istringstream stream(cc.rawArguments);
         std::string token;
         while (stream >> token)
         {
-            args.push_back(token);
+            if (token.rfind("team=", 0) == 0)
+            {
+                team = atoi(token.c_str() + 5);
+            }
+            else
+            {
+                args.push_back(token);
+            }
         }
     }
     if (args.size() == 1 && _stricmp(args[0].c_str(), "frontend") == 0)
@@ -443,9 +470,15 @@ void LoadingScreenCommand(ConsoleContext& cc)
     bool now = args.size() >= 3 && _stricmp(args[2].c_str(), "now") == 0; // internal: the switch after a join
     if (args.size() < 2)
     {
-        KYBER_LOG(LogLevel::Warning, "Usage: Auric.LoadingScreen <Level> <GameMode> (e.g. Clouds_04 HeroAssault), or Auric.LoadingScreen frontend for the start-up screen");
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.LoadingScreen <Level> <GameMode> [team=<1|2>] (e.g. Clouds_04 HeroAssault team=2), or Auric.LoadingScreen frontend for the start-up screen");
         return;
     }
-    LoadingScreen::Show(args[0], args[1], !now);
+    if (team < 0)
+    {
+        // the switch after a join: a client does not know its team yet; else the team the host's next round gets
+        Server* server = g_program != nullptr ? g_program->m_server : nullptr;
+        team = now || server == nullptr ? 0 : server->NextRoundHumanTeam();
+    }
+    LoadingScreen::Show(args[0], args[1], !now, team);
 }
 } // namespace Kyber

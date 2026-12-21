@@ -240,6 +240,14 @@ struct ClientLobbyInformation
     char pad_0040[0x28];
     GameModeInformation* info;
 
+    // +0x81C: the local player's team in the match (1 Rebels, 2 Empire, 0 unknown). The lobby sets it from its
+    // roster (exe+0x11880f0); the loading screen's Lua reads it as team.teamId / teamKnown (exe+0x120CE90) and
+    // draws the faction symbol next to the mode name when it is known.
+    int32_t& LocalTeam()
+    {
+        return *reinterpret_cast<int32_t*>(reinterpret_cast<char*>(this) + 0x81C);
+    }
+
     static ClientLobbyInformation* Get()
     { 
         return *(ClientLobbyInformation**)0x142CDD3A0;
