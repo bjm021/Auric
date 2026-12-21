@@ -2,6 +2,7 @@
 
 #include <Core/Inspect.h>
 #include <Core/Program.h>
+#include <Core/LoadingScreen.h>
 
 #include <Base/Version.h>
 #include <Base/Log.h>
@@ -307,6 +308,25 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
             }
             KYBER_LOG(LogLevel::Info, "[Diag] " << typeName << " (" << size << " bytes): " << hex.str());
         }
+    }
+
+    // A joining client gets the server's level here (+0x48 name, +0x50 inclusion options {Criterion, Value},
+    // count at ptr-4), while its loading screen is still idle: give it that map's loading screen.
+    if (typeName == "NetworkLoadLevelMessage")
+    {
+        const uint8_t* msg = reinterpret_cast<const uint8_t*>(message);
+        const char* level = *reinterpret_cast<const char* const*>(msg + 0x48);
+        const LevelSetupOptions* options = *reinterpret_cast<const LevelSetupOptions* const*>(msg + 0x50);
+        uint32_t count = options ? *reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(options) - 4) : 0;
+        const char* mode = nullptr;
+        for (uint32_t i = 0; i < count && i < 32; ++i)
+        {
+            if (options[i].Criterion && options[i].Value && _stricmp(options[i].Criterion, "GameMode") == 0)
+            {
+                mode = options[i].Value;
+            }
+        }
+        LoadingScreen::OnServerLevel(level, mode);
     }
 
     // A failed connect (e.g. NoReply after 15 s) leaves no trace otherwise: dump what both realms

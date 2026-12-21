@@ -27,6 +27,11 @@ void Prepare();
 // e.g. sent by the launcher right after injection) a request that cannot show at once yet (asset not found,
 // menu not up, frontend screen still active) is kept and shown the moment the menu is up.
 bool Show(const std::string& level, const std::string& mode, bool queueIfNotReady);
+
+// A joining client learns the server's level from NetworkLoadLevelMessage (level name +0x48, inclusion options
+// +0x50 with GameMode), received while the loading screen manager is still idle: show that map's screen.
+// Ignored on the machine that runs the server (its own load already set it) and for the front end.
+void OnServerLevel(const char* level, const char* mode);
 } // namespace LoadingScreen
 
 // Auric.LoadingScreen <Level> <GameMode>: show the multiplayer loading screen now (e.g. over the menu).

@@ -52,14 +52,19 @@ using GetSettings_t = void* (*)(void* settingsManager, const void* typeInfo);
 using SetLevel_t = void (*)(void* uiData, void* levelInfo, void* modeInfo);
 using SetTips_t = void (*)(void* uiData, void* tips);
 using Activate_t = void (*)(void* manager, void* levelLoadData, bool playUntilEntityCall, void* entityData);
+using Hide_t = void (*)(void* manager); // posts the hide message, state 4 (-> 5 -> 6 idle)
 const auto GetSettings = reinterpret_cast<GetSettings_t>(0x1402025A0);
 const auto SetLevel = reinterpret_cast<SetLevel_t>(0x1412B55E0);
 const auto SetTips = reinterpret_cast<SetTips_t>(0x1412B5B00);
 const auto Activate = reinterpret_cast<Activate_t>(0x1412C1200);
+const auto Hide = reinterpret_cast<Hide_t>(0x1412BC9E0);
 
 const char* kAssetName = "UI/LoadingScreens/DefaultLoadingScreenAsset";
 
 std::atomic<uintptr_t> g_asset{0};     // the WSUILoadingScreenAsset, once found
+const char* kFrontendAssetName = "UI/LoadingScreens/FrontendLoadingScreenAsset";
+std::atomic<uintptr_t> g_frontendAsset{0}; // the game's start-up screen (no map), to cover the menu before a join
+std::atomic<bool> g_frontendCover{false};  // that cover is up (switch it to the map's screen on the join)
 std::atomic<bool> g_workerRunning{false};
 std::mutex g_pendingLock;
 std::string g_pending; // "<level> <mode>" to show once the scan is done
@@ -178,6 +183,14 @@ void Worker()
     {
         ++attempts;
         std::vector<uintptr_t> found = FindObjectsOfType("WSUILoadingScreenAsset", kAssetName);
+        if (g_frontendAsset == 0)
+        {
+            std::vector<uintptr_t> frontend = FindObjectsOfType("WSUILoadingScreenAsset", kFrontendAssetName);
+            if (!frontend.empty())
+            {
+                g_frontendAsset = frontend[0];
+            }
+        }
         if (!found.empty())
         {
             g_asset = found[0];
@@ -275,7 +288,8 @@ void Prepare()
 
 bool Show(const std::string& level, const std::string& mode, bool queueIfNotReady)
 {
-    uintptr_t asset = g_asset;
+    bool frontend = _stricmp(level.c_str(), "frontend") == 0; // the start-up screen, no map (before a join)
+    uintptr_t asset = frontend ? g_frontendAsset.load() : g_asset.load();
     bool inMenu = g_program != nullptr && g_program->m_server != nullptr && !g_program->m_server->m_running;
     // from the menu side, wait for the moment it shows at once (asset found, menu up, no screen active)
     if (asset == 0 || (queueIfNotReady && inMenu && !MenuIdle()))
@@ -295,6 +309,23 @@ bool Show(const std::string& level, const std::string& mode, bool queueIfNotRead
     {
         std::lock_guard<std::mutex> lock(g_pendingLock);
         g_pending.clear();
+    }
+    if (frontend)
+    {
+        uintptr_t loadData = Ptr(asset + 0x18);
+        void* manager = *reinterpret_cast<void**>(kLoadingScreenManager);
+        bool playUntilEntityCall = false;
+        if (loadData == 0 || manager == nullptr || !Read(loadData + 0x40, playUntilEntityCall))
+        {
+            KYBER_LOG(LogLevel::Warning, "[LoadingScreen] UI not ready");
+            return false;
+        }
+        int state = -1;
+        Read(reinterpret_cast<uintptr_t>(manager) + 0x10, state);
+        Activate(manager, reinterpret_cast<void*>(loadData), playUntilEntityCall, nullptr);
+        g_frontendCover = true;
+        KYBER_LOG(LogLevel::Info, "[LoadingScreen] start-up screen over the menu (manager state " << state << ")");
+        return true;
     }
     uintptr_t levelInfo = 0, modeInfo = 0;
     if (!FindInfo(level, mode, levelInfo, modeInfo))
@@ -323,6 +354,76 @@ bool Show(const std::string& level, const std::string& mode, bool queueIfNotRead
 }
 } // namespace LoadingScreen
 
+namespace LoadingScreen
+{
+void OnServerLevel(const char* level, const char* mode)
+{
+    bool server = g_program != nullptr && g_program->m_server != nullptr && g_program->m_server->m_running;
+    if (server || level == nullptr || mode == nullptr || _stricmp(BaseName(level).c_str(), "FrontEnd") == 0)
+    {
+        return;
+    }
+    KYBER_LOG(LogLevel::Info, "[LoadingScreen] joining a server on " << BaseName(level) << " / " << mode);
+    void* manager = *reinterpret_cast<void**>(kLoadingScreenManager);
+    int state = -1;
+    if (manager != nullptr)
+    {
+        Read(reinterpret_cast<uintptr_t>(manager) + 0x10, state);
+    }
+    if (g_frontendCover.exchange(false) && (state == 2 || state == 3))
+    {
+        // our start-up cover is still up: an active screen is kept until the level is in (a new one would only
+        // be stored as the next, and hiding clears that). Hide it, and show the map's screen once idle (~0.1 s).
+        Hide(manager);
+        std::string request = std::string("Auric.LoadingScreen ") + level + " " + mode + " now";
+        std::thread([request]() {
+            DWORD t0 = GetTickCount();
+            while (GetTickCount() - t0 < 5000)
+            {
+                void* m = *reinterpret_cast<void**>(kLoadingScreenManager);
+                int st = -1;
+                if (m != nullptr && Read(reinterpret_cast<uintptr_t>(m) + 0x10, st) && st == 6)
+                {
+                    if (g_program != nullptr && g_program->m_console != nullptr)
+                    {
+                        g_program->m_console->EnqueueCommand(request.c_str()); // onto the game thread
+                    }
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            KYBER_LOG(LogLevel::Warning, "[LoadingScreen] the start-up screen did not go away");
+        }).detach();
+    }
+    else
+    {
+        Show(level, mode, false);
+    }
+    // diagnostics: how the manager goes on from here (switches from a covering screen or not)
+    std::thread([]() {
+        int last = -2;
+        std::ostringstream trace;
+        DWORD t0 = GetTickCount();
+        while (GetTickCount() - t0 < 30000)
+        {
+            void* manager = *reinterpret_cast<void**>(kLoadingScreenManager);
+            int state = -1;
+            if (manager != nullptr)
+            {
+                Read(reinterpret_cast<uintptr_t>(manager) + 0x10, state);
+            }
+            if (state != last)
+            {
+                trace << " +" << (GetTickCount() - t0) << " ms state " << state;
+                last = state;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        KYBER_LOG(LogLevel::Info, "[LoadingScreen] join timing:" << trace.str());
+    }).detach();
+}
+} // namespace LoadingScreen
+
 void LoadingScreenCommand(ConsoleContext& cc)
 {
     std::vector<std::string> args;
@@ -335,11 +436,16 @@ void LoadingScreenCommand(ConsoleContext& cc)
             args.push_back(token);
         }
     }
+    if (args.size() == 1 && _stricmp(args[0].c_str(), "frontend") == 0)
+    {
+        args.push_back("-");
+    }
+    bool now = args.size() >= 3 && _stricmp(args[2].c_str(), "now") == 0; // internal: the switch after a join
     if (args.size() < 2)
     {
-        KYBER_LOG(LogLevel::Warning, "Usage: Auric.LoadingScreen <Level> <GameMode>, e.g. Auric.LoadingScreen Clouds_04 HeroAssault");
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.LoadingScreen <Level> <GameMode> (e.g. Clouds_04 HeroAssault), or Auric.LoadingScreen frontend for the start-up screen");
         return;
     }
-    LoadingScreen::Show(args[0], args[1], true);
+    LoadingScreen::Show(args[0], args[1], !now);
 }
 } // namespace Kyber
