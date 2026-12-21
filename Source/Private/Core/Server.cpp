@@ -4,6 +4,7 @@
 #include <Core/Server.h>
 
 #include <Core/Program.h>
+#include <Core/LoadingScreen.h>
 #include <Hook/HookManager.h>
 #include <Base/Log.h>
 #include <Utilities/ErrorUtils.h>
@@ -125,6 +126,8 @@ void Server::LoadLevel(const char* level, const char* mode, const char* startpoi
 
 void Server::LoadLevelStart(const LevelStart& start, const std::string& displayMode)
 {
+    // the game's multiplayer loading screen for this map and mode, as the lobby would set it
+    LoadingScreen::Show(start.level, displayMode, false);
     LoadLevel(start.level.c_str(), start.mode.c_str(), start.startPoint.c_str(), start.difficulty);
     m_currentMode = displayMode;
 }

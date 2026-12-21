@@ -3,6 +3,7 @@
 #include <Core/Client.h>
 
 #include <Core/Program.h>
+#include <Core/LoadingScreen.h>
 #include <Hook/HookManager.h>
 #include <Base/Log.h>
 #include <SDK/TypeInfo.h>
@@ -40,6 +41,10 @@ __int64 ClientChangeStateHk(GameClient* inst, ClientState currentClientState, Cl
     if (currentClientState == ClientState_Ingame && server->m_running)
     {
         server->RunQueuedLoad(); // second step of hosting a Skirmish map, see Server::QueueLoad
+    }
+    if (currentClientState == ClientState_Ingame && !server->m_running)
+    {
+        LoadingScreen::Prepare(); // the menu is up: find the multiplayer loading screen in the background
     }
     if (currentClientState == ClientState_Startup)
     {

@@ -2,9 +2,17 @@
 
 #pragma once
 
+#include <cstdint>
+#include <string>
+#include <vector>
+
 namespace Kyber
 {
 class ConsoleContext;
+
+// Live objects of a reflected type (exact type, no subclasses) by a heap scan for its vtables (~2 s for
+// 5 GB: call it off the game thread). assetName: keep only data containers with that Name ("" = all).
+std::vector<uintptr_t> FindObjectsOfType(const std::string& typeName, const std::string& assetName);
 
 // Auric.Inspect <target> [+off | @off ...] [d=depth] [n=elements]
 void InspectCommand(ConsoleContext& cc);

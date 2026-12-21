@@ -4,6 +4,7 @@
 #include <Core/Program.h>
 #include <Core/Levels.h>
 #include <Core/Inspect.h>
+#include <Core/LoadingScreen.h>
 
 #include <Hook/Func.h>
 #include <Hook/HookManager.h>
@@ -1067,12 +1068,15 @@ void LoadLevelCommand(ConsoleContext& cc)
     }
     else if (IsSkirmishLevel(levelPath))
     {
+        LoadingScreen::Show(levelPath, gamemode, true); // the target's screen, not Clouds_01's
         KYBER_LOG(LogLevel::Info, "Skirmish map: starting on Clouds_01 first, switching once it is up");
         server->QueueLoad(start, gamemode);
         server->Start("XP2/Levels/Clouds/Clouds_01/Clouds_01", "WalkerAssault", 40, SocketSpawnInfo(false, "", ""));
     }
     else
     {
+        // from the menu: the game's multiplayer loading screen for this map and mode, as the lobby sets it
+        LoadingScreen::Show(levelPath, gamemode, true);
         server->Start(levelPath.c_str(), gamemode.c_str(), 40, SocketSpawnInfo(false, "", ""), startPoint.c_str());
     }
 }
@@ -1131,6 +1135,7 @@ Console::Console()
     RegisterConsoleCommand(&CountCommand, "Count", "[exe+<off> ...] | calls exe+<func> | reset | off: count calls of any function by caller (without argument: list the counts)");
     RegisterConsoleCommand(&WatchCommand, "Watch", "0x<addr> [1|2|4|8] | off: hardware write breakpoint, logs who writes the address (without argument: list the hits)");
     RegisterConsoleCommand(&FollowCommand, "Follow", "[on|off]: bots in the follow area walk after you (toggles without argument)");
+    RegisterConsoleCommand(&LoadingScreenCommand, "LoadingScreen", "<Level> <GameMode>: show the game's multiplayer loading screen for that map and mode (e.g. over the menu); level loads set it themselves");
     RegisterConsoleCommand(&FindCommand, "Find", "<Type|exe+<vtable>> [name part] [sub] [d=depth] [r=<hex bytes>]: list (and dump) live objects of a reflected type or vtable");
     RegisterConsoleCommand(&TestCommand, "Test", "");
 }

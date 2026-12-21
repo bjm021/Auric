@@ -946,6 +946,58 @@ std::string WriteDump(const std::string& label, const std::string& text)
 }
 } // namespace
 
+std::vector<uintptr_t> FindObjectsOfType(const std::string& typeName, const std::string& assetName)
+{
+    InitImage();
+    BuildVtables();
+    std::vector<uintptr_t> vts;
+    for (const auto& kv : g_vtables)
+    {
+        if (IsA(kv.second, typeName, false))
+        {
+            vts.push_back(~kv.first);
+        }
+    }
+    std::vector<uintptr_t> found;
+    if (vts.empty())
+    {
+        return found;
+    }
+    const size_t cap = 4096;
+    std::vector<uintptr_t> hits(cap);
+    size_t n = 0;
+    MEMORY_BASIC_INFORMATION mbi;
+    for (uintptr_t a = 0x10000; a < 0x7FFFFFFF0000 && n < cap; a += mbi.RegionSize)
+    {
+        if (VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi)) == 0)
+        {
+            break;
+        }
+        DWORD prot = mbi.Protect & 0xFF;
+        bool readable = prot == PAGE_READWRITE || prot == PAGE_READONLY || prot == PAGE_WRITECOPY;
+        if (mbi.State != MEM_COMMIT || !readable || (mbi.Protect & PAGE_GUARD) || mbi.Type == MEM_IMAGE)
+        {
+            continue;
+        }
+        n = ScanRegion(reinterpret_cast<uintptr_t>(mbi.BaseAddress), mbi.RegionSize, vts.data(), vts.size(), hits.data(), n, cap);
+    }
+    uintptr_t ownLo = reinterpret_cast<uintptr_t>(vts.data()), ownHi = ownLo + vts.size() * 8;
+    for (size_t i = 0; i < n; ++i)
+    {
+        if (hits[i] >= ownLo && hits[i] < ownHi)
+        {
+            continue; // our own search list
+        }
+        uintptr_t ti = TypeOfObject(hits[i]);
+        if (ti == 0 || (!assetName.empty() && AssetName(hits[i], ti) != assetName))
+        {
+            continue;
+        }
+        found.push_back(hits[i]);
+    }
+    return found;
+}
+
 // Auric.Inspect <target> [+off | @off ...] [d=depth] [n=elements] [s=scan bytes, hex] [x]
 //   +off follows the pointer at that offset, @off moves to an embedded object at that offset;
 //   x: a memory scan also dumps the data containers it finds (up to the depth);
