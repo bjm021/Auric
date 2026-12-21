@@ -18,13 +18,14 @@ class ConsoleContext;
 
 namespace LoadingScreen
 {
-// Start finding the loading screen asset (heap scan on a worker thread, once). Call when the menu is up:
-// its bundle (ui/loadingscreens, a static UI bundle) is loaded by then.
+// Start finding the loading screen asset (heap scans on a worker thread, retried until its bundle,
+// ui/loadingscreens, is loaded). Called by Show and when the menu is up; safe to call any time.
 void Prepare();
 
 // Show the multiplayer loading screen for a level (path or name) and mode (GameModeId, e.g. HeroAssault).
-// Game thread only. Returns false (and logs why) if the level or mode is not in the game's UI data or the
-// asset is not found yet; with queueIfNotReady the request is applied once the scan has finished.
+// Game thread only. In a level it becomes the next load's screen. With queueIfNotReady (the console command,
+// e.g. sent by the launcher right after injection) a request that cannot show at once yet (asset not found,
+// menu not up, frontend screen still active) is kept and shown the moment the menu is up.
 bool Show(const std::string& level, const std::string& mode, bool queueIfNotReady);
 } // namespace LoadingScreen
 

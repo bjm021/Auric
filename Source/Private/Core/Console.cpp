@@ -1068,7 +1068,7 @@ void LoadLevelCommand(ConsoleContext& cc)
     }
     else if (IsSkirmishLevel(levelPath))
     {
-        LoadingScreen::Show(levelPath, gamemode, true); // the target's screen, not Clouds_01's
+        LoadingScreen::Show(levelPath, gamemode, false); // the target's screen, not Clouds_01's
         KYBER_LOG(LogLevel::Info, "Skirmish map: starting on Clouds_01 first, switching once it is up");
         server->QueueLoad(start, gamemode);
         server->Start("XP2/Levels/Clouds/Clouds_01/Clouds_01", "WalkerAssault", 40, SocketSpawnInfo(false, "", ""));
@@ -1076,7 +1076,7 @@ void LoadLevelCommand(ConsoleContext& cc)
     else
     {
         // from the menu: the game's multiplayer loading screen for this map and mode, as the lobby sets it
-        LoadingScreen::Show(levelPath, gamemode, true);
+        LoadingScreen::Show(levelPath, gamemode, false);
         server->Start(levelPath.c_str(), gamemode.c_str(), 40, SocketSpawnInfo(false, "", ""), startPoint.c_str());
     }
 }

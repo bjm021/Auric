@@ -23,11 +23,14 @@
 #include <Core/Console.h>
 #include <Core/Inspect.h>
 #include <Core/Program.h>
+#include <Core/Client.h>
+#include <Core/Server.h>
 #include <Base/Log.h>
 
 #include <Windows.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <sstream>
@@ -57,7 +60,7 @@ const auto Activate = reinterpret_cast<Activate_t>(0x1412C1200);
 const char* kAssetName = "UI/LoadingScreens/DefaultLoadingScreenAsset";
 
 std::atomic<uintptr_t> g_asset{0};     // the WSUILoadingScreenAsset, once found
-std::atomic<bool> g_scanStarted{false};
+std::atomic<bool> g_workerRunning{false};
 std::mutex g_pendingLock;
 std::string g_pending; // "<level> <mode>" to show once the scan is done
 
@@ -155,28 +158,107 @@ bool FindInfo(const std::string& level, const std::string& mode, uintptr_t& leve
     return false;
 }
 
-void ScanThread()
+// The menu is up and no loading screen is active: the moment a screen activated now shows at once.
+bool MenuIdle()
+{
+    void* manager = *reinterpret_cast<void**>(kLoadingScreenManager);
+    int state = -1;
+    return g_program != nullptr && g_program->m_client != nullptr && g_program->m_server != nullptr &&
+           !g_program->m_server->m_running && g_program->m_client->m_clientState == ClientState_Ingame && manager != nullptr &&
+           Read(reinterpret_cast<uintptr_t>(manager) + 0x10, state) && state == 6;
+}
+
+// Finds the asset (retrying until its bundle is loaded), then hands a pending request to the game thread
+// the moment the menu is up, so the menu shows for a frame or two at most.
+void Worker()
 {
     DWORD t0 = GetTickCount();
-    std::vector<uintptr_t> found = FindObjectsOfType("WSUILoadingScreenAsset", kAssetName);
-    if (found.empty())
+    int attempts = 0;
+    while (g_asset == 0)
     {
-        KYBER_LOG(LogLevel::Warning, "[LoadingScreen] " << kAssetName << " not found (" << (GetTickCount() - t0) << " ms)");
-        g_scanStarted = false; // try again on the next request
-        return;
+        ++attempts;
+        std::vector<uintptr_t> found = FindObjectsOfType("WSUILoadingScreenAsset", kAssetName);
+        if (!found.empty())
+        {
+            g_asset = found[0];
+            KYBER_LOG(LogLevel::Info, "[LoadingScreen] found " << kAssetName << " after " << (GetTickCount() - t0) << " ms ("
+                      << attempts << (attempts == 1 ? " scan)" : " scans)"));
+            break;
+        }
+        if (attempts >= 60)
+        {
+            KYBER_LOG(LogLevel::Warning, "[LoadingScreen] " << kAssetName << " not found");
+            g_workerRunning = false;
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000)); // its bundle is not loaded yet
     }
-    g_asset = found[0];
-    KYBER_LOG(LogLevel::Info, "[LoadingScreen] found " << kAssetName << " in " << (GetTickCount() - t0) << " ms");
-    std::string pending;
+    // timing trace (ms since the menu came up): when the loading screen manager changes state
+    LARGE_INTEGER freq, t;
+    QueryPerformanceFrequency(&freq);
+    auto now = [&]() {
+        QueryPerformanceCounter(&t);
+        return static_cast<long long>(t.QuadPart * 1000 / freq.QuadPart);
+    };
+    long long menuAt = 0, shownAt = 0, queuedAt = 0;
+    int lastState = -2;
+    std::ostringstream trace;
+    for (DWORD until = GetTickCount() + 120000; GetTickCount() < until;)
     {
-        std::lock_guard<std::mutex> lock(g_pendingLock);
-        pending.swap(g_pending);
+        void* manager = *reinterpret_cast<void**>(kLoadingScreenManager);
+        int state = -1;
+        if (manager != nullptr)
+        {
+            Read(reinterpret_cast<uintptr_t>(manager) + 0x10, state);
+        }
+        bool menu = g_program != nullptr && g_program->m_client != nullptr && g_program->m_client->m_clientState == ClientState_Ingame;
+        if (menu && menuAt == 0)
+        {
+            menuAt = now();
+            trace << " menu up (manager state " << state << ")";
+            lastState = state;
+        }
+        if (menuAt != 0 && state != lastState)
+        {
+            trace << ", +" << (now() - menuAt) << " ms state " << state;
+            lastState = state;
+        }
+        if (shownAt != 0 && now() - shownAt > 3000)
+        {
+            break; // trace a few seconds after showing
+        }
+        std::string pending;
+        {
+            std::lock_guard<std::mutex> lock(g_pendingLock);
+            pending = g_pending;
+        }
+        if (pending.empty())
+        {
+            if (shownAt == 0 && menuAt != 0)
+            {
+                shownAt = now();
+                trace << ", +" << (shownAt - menuAt) << " ms shown";
+            }
+            else if (menuAt == 0)
+            {
+                break;
+            }
+        }
+        else if ((queuedAt == 0 || now() - queuedAt > 300) && MenuIdle() && g_program->m_console != nullptr)
+        {
+            g_program->m_console->EnqueueCommand(("Auric.LoadingScreen " + pending).c_str()); // onto the game thread
+            queuedAt = now();
+            trace << ", +" << (queuedAt - menuAt) << " ms idle, request queued";
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    if (!pending.empty() && g_program != nullptr && g_program->m_console != nullptr)
+    if (menuAt != 0)
     {
-        // back onto the game thread
-        g_program->m_console->EnqueueCommand(("Auric.LoadingScreen " + pending).c_str());
+        KYBER_LOG(LogLevel::Info, "[LoadingScreen] timing:" << trace.str());
     }
+    g_workerRunning = false;
 }
 } // namespace
 
@@ -185,23 +267,18 @@ namespace LoadingScreen
 void Prepare()
 {
     bool expected = false;
-    if (g_asset == 0 && g_scanStarted.compare_exchange_strong(expected, true))
+    if (g_workerRunning.compare_exchange_strong(expected, true))
     {
-        std::thread(ScanThread).detach();
+        std::thread(Worker).detach();
     }
 }
 
 bool Show(const std::string& level, const std::string& mode, bool queueIfNotReady)
 {
-    uintptr_t levelInfo = 0, modeInfo = 0;
-    if (!FindInfo(level, mode, levelInfo, modeInfo))
-    {
-        KYBER_LOG(LogLevel::Warning, "[LoadingScreen] " << BaseName(level) << " / " << mode << " is not in the game's mode list ("
-                  << (modeInfo ? "level" : "mode") << " not found)");
-        return false;
-    }
     uintptr_t asset = g_asset;
-    if (asset == 0)
+    bool inMenu = g_program != nullptr && g_program->m_server != nullptr && !g_program->m_server->m_running;
+    // from the menu side, wait for the moment it shows at once (asset found, menu up, no screen active)
+    if (asset == 0 || (queueIfNotReady && inMenu && !MenuIdle()))
     {
         if (queueIfNotReady)
         {
@@ -209,7 +286,21 @@ bool Show(const std::string& level, const std::string& mode, bool queueIfNotRead
             g_pending = level + " " + mode;
         }
         Prepare();
-        KYBER_LOG(LogLevel::Info, "[LoadingScreen] still looking for the loading screen" << (queueIfNotReady ? "; shows when found" : ""));
+        if (queueIfNotReady)
+        {
+            KYBER_LOG(LogLevel::Info, "[LoadingScreen] " << BaseName(level) << " / " << mode << ": shows as soon as the menu is up");
+        }
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_pendingLock);
+        g_pending.clear();
+    }
+    uintptr_t levelInfo = 0, modeInfo = 0;
+    if (!FindInfo(level, mode, levelInfo, modeInfo))
+    {
+        KYBER_LOG(LogLevel::Warning, "[LoadingScreen] " << BaseName(level) << " / " << mode << " is not in the game's mode list ("
+                  << (modeInfo ? "level" : "mode") << " not found)");
         return false;
     }
     uintptr_t loadData = Ptr(asset + 0x18); // WSUILevelLoadData
