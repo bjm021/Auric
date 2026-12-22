@@ -6,7 +6,6 @@
 #include <Core/Client.h>
 #include <Core/Server.h>
 #include <SDK/TypeInfo.h>
-#include <API/APIService.h>
 #include <Entity/EntityManager.h>
 #include <SDK/Funcs.h>
 

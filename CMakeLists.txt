@@ -13,7 +13,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # The C++ runtime goes into the DLL: inside the game Windows does not look for it next to the launcher, and the game
 # brings only the 2013 one, so on a PC without the current redistributable the DLL would not load.
-# (Only the Visual C++ part: the C library, ucrt, belongs to Windows 10 and later, and the OpenSSL here needs that one.)
+# (Only the Visual C++ part: the C library, ucrt, belongs to Windows 10 and later.)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 
 include_directories(

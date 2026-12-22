@@ -15,7 +15,6 @@
 #include <SDK/SDK.h>
 #include <Core/Levels.h>
 #include <Network/SocketManager.h>
-#include <API/KyberAPIService.h>
 
 #include <MinHook/MinHook.h>
 
