@@ -1000,6 +1000,16 @@ void JoinCommand(ConsoleContext& cc)
     g_program->m_client->ChangeState(ClientState_Startup);
 }
 
+void HostInfoCommand(ConsoleContext& cc)
+{
+    std::string info;
+    for (const std::string& arg : ConsoleArgs(cc))
+    {
+        info += arg + "\n";
+    }
+    g_program->m_server->SetHostInfo(info);
+}
+
 void ListModesCommand(ConsoleContext& cc)
 {
     size_t count;
@@ -1121,6 +1131,7 @@ Console::Console()
     RegisterConsoleCommand(&ListLevelsCommand, "ListLevels", "Show the level short names");
     RegisterConsoleCommand(&ListModesCommand, "ListModes", "Show the game mode names");
     RegisterConsoleCommand(&JoinCommand, "Join", "<IP>[:Port]: join a server hosted with Auric");
+    RegisterConsoleCommand(&HostInfoCommand, "HostInfo", "<key=value> ...: told to launchers that ask this host what it plays");
     RegisterConsoleCommand(&SetTeamCommand, "SetTeam", "<Player> <Team>");
     RegisterConsoleCommand(&PrintPlayerManagers, "PrintPlayerManagers", "");
     RegisterConsoleCommand(&TeleportCommand, "Teleport", "<player> <x> <y> <z>");

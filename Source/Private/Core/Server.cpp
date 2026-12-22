@@ -82,8 +82,7 @@ void Server::Start(const char* level, const char* mode, int maxPlayers, SocketSp
 
     info.serverMode = "SERVER";
     m_socketSpawnInfo = info;
-    m_currentLevel = level;
-    m_currentMode = mode;
+    SetCurrentLevel(level, mode);
     NewRound();
 
     DisableIdleKick();
@@ -118,8 +117,7 @@ void Server::LoadLevel(const char* level, const char* mode, const char* startpoi
 {
     LevelSetup levelSetup;
     InitLevelSetup(&levelSetup, level, mode, startpoint, difficulty);
-    m_currentLevel = level;
-    m_currentMode = mode ? mode : "";
+    SetCurrentLevel(level, mode ? mode : "");
     NewRound();
     ServerLoadLevelMessage_post(&levelSetup, true, true);
 }
@@ -130,7 +128,70 @@ void Server::LoadLevelStart(const LevelStart& start, const std::string& displayM
     // faction for the coming round
     LoadingScreen::Show(start.level, displayMode, false, NextRoundHumanTeam());
     LoadLevel(start.level.c_str(), start.mode.c_str(), start.startPoint.c_str(), start.difficulty);
-    m_currentMode = displayMode;
+    SetCurrentLevel(start.level, displayMode);
+}
+
+void Server::SetCurrentLevel(const std::string& level, const std::string& mode)
+{
+    m_currentLevel = level;
+    m_currentMode = mode;
+    std::lock_guard<std::mutex> lock(m_queryMutex);
+    m_queryLevel = level;
+    m_queryMode = mode;
+}
+
+void Server::SetHostInfo(const std::string& info)
+{
+    std::lock_guard<std::mutex> lock(m_queryMutex);
+    m_hostInfo = info;
+}
+
+bool Server::AnswerQuery(const uint8_t* packet, int size, std::string& reply)
+{
+    // "BESHQRY1", 4 bytes the asker chose (returned), zeros up to 512 bytes. The reply is never larger than the
+    // question, so nobody can use a host to flood someone else.
+    constexpr int kSize = 512;
+    if (size != kSize || memcmp(packet, "BESHQRY1", 8) != 0)
+    {
+        return false;
+    }
+    reply.assign("BESHRPL1");
+    reply.append(reinterpret_cast<const char*>(packet) + 8, 4);
+    std::lock_guard<std::mutex> lock(m_queryMutex);
+    reply += "level=" + m_queryLevel + "\nmode=" + m_queryMode + "\nplayers=" + std::to_string(m_humanCount.load()) + "\n" + m_hostInfo;
+    if (reply.size() > kSize)
+    {
+        reply.resize(kSize);
+    }
+    return true;
+}
+
+static int CountHumansGuarded()
+{
+    __try
+    {
+        ServerGameContext* context = ServerGameContext::Get();
+        ServerPlayerManager* players = context != nullptr ? context->GetPlayerManager() : nullptr;
+        if (players == nullptr)
+        {
+            return 0;
+        }
+        int count = 0;
+        for (ServerPlayer* player : players->m_players)
+        {
+            count += player != nullptr && !player->IsAI() ? 1 : 0;
+        }
+        return count;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+void Server::CountHumans()
+{
+    m_humanCount = CountHumansGuarded();
 }
 
 void Server::QueueLoad(const LevelStart& start, const std::string& displayMode)
@@ -547,6 +608,7 @@ void ServerUpdateGameHk(void* inst, const void* params)
         server->EnforceIdleKickOff();
         server->EnforceNetworkTimeouts();
         server->EnforceHumanTeam();
+        server->CountHumans();
     }
     if (server != nullptr && server->m_endLevelRequested.exchange(false))
     {

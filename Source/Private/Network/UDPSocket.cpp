@@ -2,6 +2,9 @@
 
 #include <Network/SocketManager.h>
 
+#include <Core/Program.h>
+#include <Core/Server.h>
+
 #include <Network/UDPSocket.h>
 #include <Utilities/PlatformUtils.h>
 #include <Base/Log.h>
@@ -116,6 +119,17 @@ int UDPSocket::ReceiveFrom(uint8_t* buffer, int bufferSize)
             buffer[i] = buffer[i + 2];
         }
         recvSize -= 2;
+    }
+
+    // A launcher asking what is played here, not a player: answer it, and tell the engine nothing came
+    // (the next packet is read at its next call).
+    std::string reply;
+    if (m_direction == ProtocolDirection::Clientbound && g_program != nullptr && g_program->m_server != nullptr &&
+        g_program->m_server->AnswerQuery(buffer, recvSize, reply))
+    {
+        sendto(m_socketHandle, reply.data(), static_cast<int>(reply.size()), 0, reinterpret_cast<sockaddr*>(&addr), addressSize);
+        WSASetLastError(WSAEWOULDBLOCK);
+        return -1;
     }
 
     m_peerAddress.SetData(&addr, sizeof(sockaddr_in));

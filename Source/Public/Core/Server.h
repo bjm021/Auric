@@ -71,6 +71,20 @@ public:
     std::string m_currentLevel;
     std::string m_currentMode;
 
+    void SetCurrentLevel(const std::string& level, const std::string& mode);
+
+    // The launcher of someone who wants to join asks the game's own port (25200) what is played here, before it starts
+    // the game (Besh: Launcher/rust/core/src/query.rs has the format). UDPSocket::ReceiveFrom gives such packets here
+    // and sends the reply; the engine never sees them. m_hostInfo is the launcher's text (Auric.HostInfo), passed on.
+    bool AnswerQuery(const uint8_t* packet, int size, std::string& reply);
+    void SetHostInfo(const std::string& info);
+    void CountHumans(); // per server tick, for the reply
+    std::mutex m_queryMutex; // guards the three strings below
+    std::string m_queryLevel;
+    std::string m_queryMode;
+    std::string m_hostInfo;
+    std::atomic<int> m_humanCount{ 0 };
+
     bool m_running;
     bool m_hooksRemoved;
 

@@ -400,8 +400,7 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
             SetEngineString(gameSettings->Level, map.level.c_str());
             std::string gameModeStr = "GameMode=" + map.mode;
             SetEngineString(gameSettings->DefaultLayerInclusion, gameModeStr.c_str());
-            server->m_currentLevel = map.level;
-            server->m_currentMode = map.mode;
+            server->SetCurrentLevel(map.level, map.mode);
             nextLevel.level = server->m_currentLevel.c_str();
             nextLevel.gameMode = server->m_currentMode.c_str();
             KYBER_LOG(LogLevel::Info, "Rotation " << (mapIndex + 1) << "/" << mapCount << ": " << map.level << " (" << map.mode << ")");
