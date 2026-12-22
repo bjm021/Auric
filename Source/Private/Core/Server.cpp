@@ -357,6 +357,14 @@ void Server::EnforceHumanTeam()
     {
         return;
     }
+    if (!spawned)
+    {
+        m_humanInOldLevel = false;
+    }
+    else if (m_humanInOldLevel.load())
+    {
+        return;
+    }
     if (spawned)
     {
         // first spawn of this level: from here on the game handles teams (e.g. the swap between rounds)

@@ -1056,6 +1056,7 @@ void LoadLevelCommand(ConsoleContext& cc)
     Server* server = g_program->m_server;
     if (team != 0)
     {
+        server->m_humanInOldLevel = server->m_running; // before pending: the server thread checks both
         server->m_humanTeam = team;
         server->m_humanTeamPending = true;
         KYBER_LOG(LogLevel::Info, "[Team] you play on team " << team << (team == 1 ? " (Rebels)" : " (Empire)"));

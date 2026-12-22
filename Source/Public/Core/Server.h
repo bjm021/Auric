@@ -83,6 +83,9 @@ public:
     // also against the game's own swap at "Next Match".
     std::atomic<int> m_humanTeam{ 0 };
     std::atomic<bool> m_humanTeamPending{ false };
+    // Set when a team is requested for a level loaded over a running one: the human's soldier there still stands and
+    // must not count as the new level's first spawn (that dropped the request). Cleared once that soldier is gone.
+    std::atomic<bool> m_humanInOldLevel{ false };
     int m_roundTeam = 0; // the human's team in the round now loading/playing (server thread); sides swap per round
     void EnforceHumanTeam();
 
