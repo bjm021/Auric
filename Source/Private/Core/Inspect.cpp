@@ -1860,8 +1860,73 @@ void WatchCommand(ConsoleContext& cc)
     cc << "Watch: " << g_watchTotal.load() << " writes";
 }
 
+// --- dead bot slots in the AI manager ---------------------------------------------------------------
+// The BattleAI manager keeps one 0x40 byte slot per AI (up to 64): +0 position, +0x10 box center, +0x20 its soldier or
+// vehicle. Every AI frame exe+0x3a80b0(mask, slots) reads the entities of all slots in the mask. On Desert_13_MP
+// (2026-12-22) slots kept vehicles that were gone (ServerVehicleEntity, vtable exe+0x20af050): dead slots lay on the last
+// stretch of the flight path of the background flyby pf_xwing_tie_flyby_01 (X-wings and TIEs with AI, about 1.9 km off the
+// map). Crash at exe+0x3a814b, calling through the overwritten vtable. The function skips empty slots, so a dead one is
+// emptied here.
+namespace
+{
+constexpr size_t MAX_AI_SLOTS = 64;
+struct SlotSeen
+{
+    uintptr_t entity, vtable;
+};
+SlotSeen g_slotSeen[MAX_AI_SLOTS];
+
+// In an executable section of the exe (.text and "ctr", before .rdata)?
+bool InCode(uintptr_t a)
+{
+    return a >= g_imgLo + 0x1000 && a < g_imgLo + 0x1F24000;
+}
+
+long g_deadSlots = 0;
+
+void UpdateBotSlotsHk(uint64_t mask, uint8_t* slots)
+{
+    static const auto trampoline = HookManager::Call(UpdateBotSlotsHk);
+    for (size_t i = 0; i < MAX_AI_SLOTS && slots != nullptr; ++i)
+    {
+        if ((mask >> i & 1) == 0)
+        {
+            continue;
+        }
+        uint8_t* slot = slots + i * 0x40;
+        uintptr_t entity = *reinterpret_cast<uintptr_t*>(slot + 0x20);
+        if (entity == 0)
+        {
+            continue;
+        }
+        // Freed memory: first the allocator's list pointer (may point into the exe's data: a second crash), the rest 0xAA.
+        uintptr_t vtable = 0, method = 0, components = 0;
+        uint8_t counts[2] = {};
+        if (Plausible(entity) && Rd(entity, vtable) && InImage(vtable) && Rd(vtable + 0xb8, method) && InCode(method)
+            && Rd(entity + 0x38, components) && Rd(components + 9, counts) && (counts[0] != 0xAA || counts[1] != 0xAA))
+        {
+            g_slotSeen[i] = { entity, vtable };
+            continue;
+        }
+        float pos[3] = {};
+        memcpy(pos, slot, sizeof(pos));
+        *reinterpret_cast<uintptr_t*>(slot + 0x20) = 0;
+        if (++g_deadSlots <= 50)
+        {
+            const bool seen = g_slotSeen[i].entity == entity;
+            KYBER_LOG(LogLevel::Warning, "[BotSlots] slot " << i << ": entity " << Hex(entity) << " is gone (vtable now " << Hex(vtable)
+                      << ", was " << (seen ? ExeRel(g_slotSeen[i].vtable) : "never seen alive") << "), last at x=" << pos[0] << " y=" << pos[1]
+                      << " z=" << pos[2] << "; slot emptied (#" << g_deadSlots << ")");
+        }
+    }
+    trampoline(mask, slots);
+}
+} // namespace
+
 void InstallInspectHooks()
 {
+    InitImage(); // UpdateBotSlotsHk needs the image range from the first call on
+    HookManager::CreateHook(HOOK_OFFSET(0x1403A80B0), UpdateBotSlotsHk);
     HookManager::CreateHook(HOOK_OFFSET(0x14103FDF0), CustomizeSoldierEventHk);
     HookManager::CreateHook(HOOK_OFFSET(0x1403A1890), PreferredAreaInitHk);
     HookManager::CreateHook(HOOK_OFFSET(0x140A922F0), LastSpawnedHk);
