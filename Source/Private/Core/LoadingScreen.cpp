@@ -1,6 +1,6 @@
 // The game's multiplayer loading screen for levels Auric loads (see LoadingScreen.h).
 //
-// Reverse engineered on build 1.0.16.9045 (notes: PROJECT_NOTES "Loading screen"):
+// Reverse engineered on build 1.0.16.9045 (notes: "Loading screen" in docs/launcher.md):
 // - LoadingScreenControlEntity's event handler (vtable slot 4, exe+0x133DBA0) on its event reads
 //   LevelToLoad / GameModeToLoad from its data and calls UIDataManager::setLevel (exe+0x12B55E0), then
 //   setTips (exe+0x12B5B00) with the screen's LoadingScreenTips and LoadingScreenManager::activate

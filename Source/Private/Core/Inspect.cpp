@@ -1900,9 +1900,16 @@ void UpdateBotSlotsHk(uint64_t mask, uint8_t* slots)
             continue;
         }
         // Freed memory: first the allocator's list pointer (may point into the exe's data: a second crash), the rest 0xAA.
+        // Or already reused by another object, which looks valid but is of another type (crash exe+0x62305d, 2026-12-23).
         uintptr_t vtable = 0, method = 0, components = 0;
         uint8_t counts[2] = {};
-        if (Plausible(entity) && Rd(entity, vtable) && InImage(vtable) && Rd(vtable + 0xb8, method) && InCode(method)
+        // A type that other slots have too is fine: a new soldier or vehicle at the old address.
+        bool reused = g_slotSeen[i].entity == entity && Rd(entity, vtable) && vtable != g_slotSeen[i].vtable;
+        for (size_t k = 0; k < MAX_AI_SLOTS && reused; ++k)
+        {
+            reused = k == i || g_slotSeen[k].vtable != vtable;
+        }
+        if (!reused && Plausible(entity) && Rd(entity, vtable) && InImage(vtable) && Rd(vtable + 0xb8, method) && InCode(method)
             && Rd(entity + 0x38, components) && Rd(components + 9, counts) && (counts[0] != 0xAA || counts[1] != 0xAA))
         {
             g_slotSeen[i] = { entity, vtable };
