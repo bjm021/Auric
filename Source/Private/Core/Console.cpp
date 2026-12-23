@@ -74,7 +74,7 @@ static std::vector<std::string> ConsoleArgs(ConsoleContext& cc);
 // exe+0xA020D0 is the engine's general ray/sweep query; 21 callers ("RaycastEntity",
 // "VaultComponent::rayCast", "BulletEntity updateTransformSync", ...). Arguments as used by
 // "ServerVehicleProjectileEntity::alignWithGround" (exe+0x12C6430): world = *(exe+0x2C16690)
-// (server physics world), ident, 0, &from, &to (Vec4), hit array (0x40 each), 5, 8, 4, exclusion
+// (server physics world), ident, 0, &from, &to (Vec4), hit array (0x40 each), max hits, 8, flags 4, exclusion
 // list {begin,end} (empty), radius 0 (thin ray). Returns the number of hits.
 struct alignas(16) PhysicsRayHit
 {
@@ -95,12 +95,16 @@ struct PhysicsExclusionList
 };
 
 TL_DECLARE_FUNC(0x140A020D0, int, PhysicsRayQuery, void* world, const char* ident, int mode, const float* from,
-                const float* to, PhysicsRayHit* hits, int a7, int a8, int a9, PhysicsExclusionList* exclusions, float radius);
+                const float* to, PhysicsRayHit* hits, int maxHits, int a8, int flags, PhysicsExclusionList* exclusions, float radius);
 
 static void** const kServerPhysicsWorld = reinterpret_cast<void**>(0x142C16690);
 
 // Returns the hit count, or -1 if there is no world or the call faulted (logged by the caller).
-static int RawRayQuery(const float* from, const float* to, PhysicsRayHit* hits, int maxHits, float radius = 0.f)
+// The array must hold kMaxRayHits: the game returns min(maxHits, 5) hits (constructor of its collector, 0x140DC8640).
+// It had 4 until 2026-12-23: a ray through 5 surfaces wrote past it (crash in NavSolid on Forest_02).
+static constexpr int kMaxRayHits = 5;
+
+static int RawRayQuery(const float* from, const float* to, PhysicsRayHit (&hits)[kMaxRayHits], float radius = 0.f)
 {
     void* world = *kServerPhysicsWorld;
     if (world == nullptr)
@@ -109,7 +113,7 @@ static int RawRayQuery(const float* from, const float* to, PhysicsRayHit* hits, 
     }
     void* none[1] = { nullptr };
     PhysicsExclusionList exclusions{ none, none };
-    for (int i = 0; i < maxHits; ++i)
+    for (int i = 0; i < kMaxRayHits; ++i)
     {
         PhysicsRayHit& h = hits[i];
         memset(&h, 0, sizeof(h));
@@ -118,7 +122,7 @@ static int RawRayQuery(const float* from, const float* to, PhysicsRayHit* hits, 
     }
     __try
     {
-        return PhysicsRayQuery(world, "Auric::navSample", 0, from, to, hits, 5, 8, maxHits, &exclusions, radius);
+        return PhysicsRayQuery(world, "Auric::navSample", 0, from, to, hits, kMaxRayHits, 8, 4, &exclusions, radius);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -140,11 +144,11 @@ void RayCommand(ConsoleContext& cc)
     alignas(16) float from[4] = { (float)atof(args[0].c_str()), (float)atof(args[1].c_str()), (float)atof(args[2].c_str()), 0.f };
     alignas(16) float to[4] = { (float)atof(args[3].c_str()), (float)atof(args[4].c_str()), (float)atof(args[5].c_str()), 0.f };
     float radius = args.size() > 6 ? (float)atof(args[6].c_str()) : 0.f;
-    PhysicsRayHit hits[4];
-    int n = RawRayQuery(from, to, hits, 4, radius);
+    PhysicsRayHit hits[kMaxRayHits];
+    int n = RawRayQuery(from, to, hits, radius);
     KYBER_LOG(LogLevel::Info, "[Ray] (" << from[0] << "," << from[1] << "," << from[2] << ") -> (" << to[0] << "," << to[1] << ","
               << to[2] << ") radius " << radius << ": " << n << " hit(s)");
-    for (int i = 0; i < n && i < 4; ++i)
+    for (int i = 0; i < n && i < kMaxRayHits; ++i)
     {
         const PhysicsRayHit& h = hits[i];
         KYBER_LOG(LogLevel::Info, "[Ray] hit " << i << ": pos=(" << h.position[0] << "," << h.position[1] << "," << h.position[2]
@@ -172,8 +176,8 @@ void RayDownCommand(ConsoleContext& cc)
     {
         alignas(16) float from[4] = { x, y, z, 0.f };
         alignas(16) float to[4] = { x, bottom, z, 0.f };
-        PhysicsRayHit hits[4];
-        int n = RawRayQuery(from, to, hits, 4);
+        PhysicsRayHit hits[kMaxRayHits];
+        int n = RawRayQuery(from, to, hits);
         if (n < 0)
         {
             KYBER_LOG(LogLevel::Error, "[RayDown] query failed (" << n << ")");
@@ -184,7 +188,7 @@ void RayDownCommand(ConsoleContext& cc)
             break;
         }
         float lowest = y;
-        for (int i = 0; i < n && i < 4; ++i)
+        for (int i = 0; i < n && i < kMaxRayHits; ++i)
         {
             const PhysicsRayHit& h = hits[i];
             KYBER_LOG(LogLevel::Info, "[RayDown] pass " << pass << " hit " << i << ": y=" << h.position[1] << " pos=("
@@ -266,8 +270,8 @@ void NavSolidCommand(ConsoleContext& cc)
         {
             alignas(16) float from[4] = { axis == 0 ? t : c, y, axis == 0 ? c : t, 0.f };
             alignas(16) float to[4] = { axis == 0 ? end : c, y, axis == 0 ? c : end, 0.f };
-            PhysicsRayHit hits[4];
-            int n = RawRayQuery(from, to, hits, 4);
+            PhysicsRayHit hits[kMaxRayHits];
+            int n = RawRayQuery(from, to, hits);
             ++rays;
             if (n < 0)
             {
@@ -279,7 +283,7 @@ void NavSolidCommand(ConsoleContext& cc)
                 break;
             }
             float nearest = end;
-            for (int i = 0; i < n && i < 4; ++i)
+            for (int i = 0; i < n && i < kMaxRayHits; ++i)
             {
                 float p = hits[i].position[axis == 0 ? 0 : 2];
                 if (dir > 0 ? p < nearest : p > nearest)
@@ -387,8 +391,8 @@ void NavSampleCommand(ConsoleContext& cc)
             {
                 alignas(16) float from[4] = { x, y, z, 0.f };
                 alignas(16) float to[4] = { x, bottom, z, 0.f };
-                PhysicsRayHit hits[4];
-                int n = RawRayQuery(from, to, hits, 4);
+                PhysicsRayHit hits[kMaxRayHits];
+                int n = RawRayQuery(from, to, hits);
                 ++rays;
                 if (n < 0)
                 {
@@ -401,7 +405,7 @@ void NavSampleCommand(ConsoleContext& cc)
                     break;
                 }
                 float lowest = y;
-                for (int i = 0; i < n && i < 4 && count < 32; ++i)
+                for (int i = 0; i < n && i < kMaxRayHits && count < 32; ++i)
                 {
                     const PhysicsRayHit& h = hits[i];
                     Surface& s = col[count++];
@@ -595,8 +599,8 @@ static bool OnGround(const float v[3])
 {
     alignas(16) float from[4] = { v[0], v[1] + 2.f, v[2], 0.f };
     alignas(16) float to[4] = { v[0], v[1] - 3.f, v[2], 0.f };
-    PhysicsRayHit hits[4];
-    return RawRayQuery(from, to, hits, 4) > 0 && fabsf(hits[0].position[1] - v[1]) < 2.5f;
+    PhysicsRayHit hits[kMaxRayHits];
+    return RawRayQuery(from, to, hits) > 0 && fabsf(hits[0].position[1] - v[1]) < 2.5f;
 }
 
 // Auric.FindPos: stand still on the ground, run it. Searches the character entity (and one pointer
