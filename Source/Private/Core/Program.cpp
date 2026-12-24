@@ -431,9 +431,37 @@ __int64 ServerPlayerSetUnlocksHk(ServerPlayer* player, FBBitArray* bitArray)
     return trampoline(player, bitArray);
 }
 
+// Size and position of a monitor (renderer, index, out width, height, x, y). The renderer's list of monitors (+0x2A8 ->
+// +0x708, 0xD0 bytes each) is empty while the PC has none, as in a disconnected Remote Desktop session: the game read
+// address 0xA0 and crashed at its first level. Its own fallback for a monitor without a size, the window's, does here too.
+void GetMonitorRectHk(__int64 renderer, unsigned int index, int* width, int* height, int* x, int* y)
+{
+    static const auto trampoline = HookManager::Call(GetMonitorRectHk);
+
+    __int64 display = *reinterpret_cast<__int64*>(renderer + 0x2A8);
+    if (*reinterpret_cast<__int64*>(display + 0x708))
+    {
+        trampoline(renderer, index, width, height, x, y);
+        return;
+    }
+    static bool logged = false;
+    if (!logged)
+    {
+        logged = true;
+        KYBER_LOG(LogLevel::Info, "No monitor: using the window's size");
+    }
+    __int64 window = *reinterpret_cast<__int64*>(0x142C38020);
+    __int64 size = (*reinterpret_cast<__int64 (***)(__int64)>(window))[0x160 / 8](window);
+    *width = *reinterpret_cast<int*>(size + 0x24);
+    *height = *reinterpret_cast<int*>(size + 0x20);
+    *x = 0;
+    *y = 0;
+}
+
 HookTemplate program_hook_offsets[] = { 
     { OFFSET_GET_SETTINGS_OBJECT, GetSettingsObjectHk }, 
     { OFFSET_MESSAGEMANAGERDISPATCHMESSAGE, MessageManagerDispatchMessageHk },
+    { HOOK_OFFSET(0x140CE8670), GetMonitorRectHk },
     // @TODO move to Persistence Manager
     { HOOK_OFFSET(0x140ACBF40), ServerPlayerSetUnlocksHk } };
 
