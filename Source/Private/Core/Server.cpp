@@ -597,6 +597,8 @@ void ServerIdleCheckHk(void* inst, float deltaTime)
     trampoline(inst, deltaTime);
 }
 
+void RunPendingTeleport(); // Console.cpp
+
 void ServerUpdateGameHk(void* inst, const void* params)
 {
     static const auto trampoline = HookManager::Call(ServerUpdateGameHk);
@@ -609,6 +611,7 @@ void ServerUpdateGameHk(void* inst, const void* params)
         server->EnforceNetworkTimeouts();
         server->EnforceHumanTeam();
         server->CountHumans();
+        RunPendingTeleport();
     }
     if (server != nullptr && server->m_endLevelRequested.exchange(false))
     {

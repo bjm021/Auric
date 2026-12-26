@@ -12,6 +12,7 @@
 
 #include <Windows.h>
 
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -455,6 +456,8 @@ static int g_posPtrOffset = -1;  // -1: position directly in the character entit
 static int g_posOffset = 0x600;  // offset of x (y, z follow); found with Auric.FindPos on 2026-12-16
                                  // (ServerCharacterEntity + 0x600, feet height; mirrored at +0x720 ...)
 static int g_markerCount = 0;
+static std::mutex g_marksMutex;               // F8 comes from Program's loop, Auric.Teleport from the console
+static std::vector<std::array<float, 3>> g_marks;  // #n = g_marks[n - 1]; NaN: no position
 
 // The human host: first non-AI entry of m_players. (m_localPlayers is laid out wrongly in this SDK:
 // reading it crashed.)
@@ -541,7 +544,12 @@ void LogPositionMarker()
 {
     float p[3];
     ++g_markerCount;
-    if (GetLocalPlayerPosition(p))
+    bool known = GetLocalPlayerPosition(p);
+    {
+        std::lock_guard<std::mutex> lock(g_marksMutex);
+        g_marks.push_back(known ? std::array<float, 3>{ p[0], p[1], p[2] } : std::array<float, 3>{ NAN, NAN, NAN });
+    }
+    if (known)
     {
         KYBER_LOG(LogLevel::Info, "[Marker] #" << g_markerCount << " x=" << p[0] << " y=" << p[1] << " z=" << p[2]);
     }
@@ -605,8 +613,6 @@ static bool OnGround(const float v[3])
 
 // Auric.FindPos: stand still on the ground, run it. Searches the character entity (and one pointer
 // level) for a coordinate triple that has ground right below it; uses the first match.
-// (No teleport: ServerCharacterEntity::Teleport at 0x143C9F4C0 in the SDK is wrong for this build -
-// that address holds zeros and calling it crashes; Auric.Teleport has the same problem.)
 void FindPosCommand(ConsoleContext& cc)
 {
     ServerPlayer* player = LocalServerPlayer();
@@ -714,8 +720,10 @@ void BotsCommand(ConsoleContext& cc)
             // soldier +0x1d8 -> WSServerSoldierHealthComponent: health +0x20, max health +0x24
             float health[3] = {};
             bool hasHealth = ReadPosRaw(character, 0x1d8, 0x20, health);
+            uint8_t* component = nullptr;       // for scripts that watch it (tools/run/bacta.py)
+            ReadPtr(character + 0x1d8, &component);
             KYBER_LOG(LogLevel::Info, "[Bots] #" << total << " team " << team << " " << (p->m_name ? p->m_name : "?") << " x=" << pos[0] << " y=" << pos[1]
-                      << " z=" << pos[2] << " hp=" << (hasHealth ? health[0] : -1.0f) << "/" << (hasHealth ? health[1] : -1.0f));
+                      << " z=" << pos[2] << " hp=" << (hasHealth ? health[0] : -1.0f) << "/" << (hasHealth ? health[1] : -1.0f) << " at=" << (void*)component);
         }
     }
     KYBER_LOG(LogLevel::Info, "[Bots] " << total << " bots, " << alive << " spawned; team 1: " << perTeam[1] << " (" << alivePerTeam[1]
@@ -752,24 +760,111 @@ void SetPosOffsetCommand(ConsoleContext& cc)
     KYBER_LOG(LogLevel::Info, "[Where] position offset set");
 }
 
+// Auric.Teleport <x> <y> <z> | mark [n] | bot <n>: puts the local player at a place (feet height), at F8 mark #n (default: the last one) or at
+// bot #n of Auric.Bots. The console only notes the place; the server's update does it (RunPendingTeleport), as the game's own
+// ServerTeleportEntity would.
+static std::mutex g_teleportMutex;
+static bool g_teleportPending = false;
+static float g_teleportTo[3];
+
+static bool BotPosition(int number, float out[3])
+{
+    ServerGameContext* ctx = ServerGameContext::Get();
+    if (ctx == nullptr || ctx->m_serverPlayerManager == nullptr)
+    {
+        return false;
+    }
+    auto& players = ctx->m_serverPlayerManager->m_players;
+    int total = 0;
+    for (size_t i = 0; i < players.size() && i < 64; ++i)
+    {
+        int team = 0;
+        bool ai = false;
+        uint8_t* character = nullptr;
+        if (players[i] != nullptr && BotInfo(players[i], &team, &ai, &character) && ai && ++total == number)
+        {
+            return character != nullptr && ReadPosRaw(character, g_posPtrOffset, g_posOffset, out);
+        }
+    }
+    return false;
+}
+
+static bool ParseFloat(const std::string& text, float* out)
+{
+    char* end = nullptr;
+    *out = strtof(text.c_str(), &end);
+    return end != text.c_str() && *end == 0 && std::isfinite(*out);
+}
+
 void TeleportCommand(ConsoleContext& cc)
 {
-    auto stream = cc.stream();
-    std::string playerName;
-    float x, y, z = 0.f;
-
-    stream >> playerName >> x >> y >> z;
-
-    ServerPlayer* player = ServerGameContext::Get()->GetPlayerManager()->GetPlayer(playerName.c_str());
-    if (player == nullptr)
+    std::vector<std::string> args = ConsoleArgs(cc);
+    float to[3];
+    bool known = false;
+    if (args.size() == 3)
     {
-        cc << "Couldn't find player " << playerName;
+        known = ParseFloat(args[0], &to[0]) && ParseFloat(args[1], &to[1]) && ParseFloat(args[2], &to[2]);
+    }
+    else if (!args.empty() && args.size() <= 2 && args[0] == "mark")
+    {
+        std::lock_guard<std::mutex> lock(g_marksMutex);
+        int n = args.size() == 2 ? atoi(args[1].c_str()) : (int)g_marks.size();
+        if (n >= 1 && n <= (int)g_marks.size() && std::isfinite(g_marks[n - 1][0]))
+        {
+            memcpy(to, g_marks[n - 1].data(), sizeof(to));
+            known = true;
+        }
+    }
+    else if (args.size() == 2 && args[0] == "bot")
+    {
+        known = BotPosition(atoi(args[1].c_str()), to);
+    }
+    if (!known)
+    {
+        KYBER_LOG(LogLevel::Warning, "[Teleport] no such place. Usage: Auric.Teleport <x> <y> <z> | mark [n] | bot <n>");
+        cc << "No such place. Usage: Auric.Teleport <x> <y> <z> | mark [n] | bot <n>";
         return;
     }
-    
-    LinearTransform trans(x, y, z);
+    std::lock_guard<std::mutex> lock(g_teleportMutex);
+    memcpy(g_teleportTo, to, sizeof(to));
+    g_teleportPending = true;
+}
 
-    bool success = player->Teleport(trans);
+static bool TeleportRaw(ServerPlayer* player, const LinearTransform& transform)
+{
+    __try
+    {
+        return player->Teleport(transform);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+// Server.cpp, after the server's update.
+void RunPendingTeleport()
+{
+    float to[3];
+    {
+        std::lock_guard<std::mutex> lock(g_teleportMutex);
+        if (!g_teleportPending)
+        {
+            return;
+        }
+        g_teleportPending = false;
+        memcpy(to, g_teleportTo, sizeof(to));
+    }
+    ServerPlayer* player = LocalServerPlayer();
+    LinearTransform transform(to[0], to[1] + 0.1f, to[2]);     // not into the ground
+    if (player != nullptr && player->GetCharacterEntity() != nullptr && TeleportRaw(player, transform))
+    {
+        KYBER_LOG(LogLevel::Info, "[Teleport] to x=" << to[0] << " y=" << to[1] << " z=" << to[2]);
+    }
+    else
+    {
+        KYBER_LOG(LogLevel::Warning, "[Teleport] failed (no soldier: spawn first)");
+    }
 }
 
 void ExtentDebug(ConsoleContext& cc)
@@ -1138,7 +1233,7 @@ Console::Console()
     RegisterConsoleCommand(&HostInfoCommand, "HostInfo", "<key=value> ...: told to launchers that ask this host what it plays");
     RegisterConsoleCommand(&SetTeamCommand, "SetTeam", "<Player> <Team>");
     RegisterConsoleCommand(&PrintPlayerManagers, "PrintPlayerManagers", "");
-    RegisterConsoleCommand(&TeleportCommand, "Teleport", "<player> <x> <y> <z>");
+    RegisterConsoleCommand(&TeleportCommand, "Teleport", "<x> <y> <z> | mark [n] | bot <n>");
     RegisterConsoleCommand(&BotsCommand, "Bots", "List all bots with team and position (in the Auric log)");
     RegisterConsoleCommand(&WhereCommand, "Where", "Show your position (F8 logs a numbered marker)");
     RegisterConsoleCommand(&FindPosCommand, "FindPos", "Stand on the ground: find your position in memory (then Where / F8 work)");

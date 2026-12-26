@@ -138,16 +138,13 @@ ServerVehicleEntity* ServerPlayer::GetVehicleEntity()
 
 bool ServerPlayer::Teleport(const LinearTransform& transform)
 {
-    if (IsInVehicle())
+    if (ServerVehicleEntity* vehicle = GetVehicleEntity())     // null on foot
     {
-        if (ServerVehicleEntity* vehicle = GetVehicleEntity())
-        {
-            vehicle->Teleport(transform);
-        }
+        vehicle->Teleport(transform);
     }
     else if (ServerCharacterEntity* character = GetCharacterEntity())
     {
-        character->Teleport(transform, 0);
+        character->Teleport(transform);
     }
     else
     {

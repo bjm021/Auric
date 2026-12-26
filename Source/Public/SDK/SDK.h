@@ -897,7 +897,8 @@ class ServerCharacterEntity : public ComponentEntity
 {
 public:
 
-    AU_DECLARE_GAMEMEMBERFUNC(0x143C9F4C0, void, Teleport, (transform, a3), const LinearTransform& transform, bool a3);
+    // the call of the game's ServerTeleportEntity (exe+0xada890); position, physics, velocity and network
+    AU_DECLARE_GAMEMEMBERFUNC(0x140AAFF80, void, Teleport, (transform), const LinearTransform& transform);
 };
 
 class ServerVehicleEntity : public ComponentEntity
