@@ -36,6 +36,9 @@ bool Show(const std::string& level, const std::string& mode, bool queueIfNotRead
 void OnServerLevel(const char* level, const char* mode);
 } // namespace LoadingScreen
 
+// At the end of a round the host sees the next map's screen instead of the (empty) stats screen.
+void InstallLoadingScreenHooks();
+
 // Auric.LoadingScreen <Level> <GameMode>: show the multiplayer loading screen now (e.g. over the menu).
 void LoadingScreenCommand(ConsoleContext& cc);
 } // namespace Kyber

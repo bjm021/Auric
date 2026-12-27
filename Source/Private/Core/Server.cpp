@@ -226,14 +226,8 @@ void Server::RunQueuedLoad()
     LoadLevelStart(start, displayMode);
 }
 
-bool Server::NextMapInRotation(MapEntry& out, size_t& index, size_t& count)
+size_t Server::NextMapIndex()
 {
-    std::lock_guard<std::mutex> lock(m_mapListMutex);
-    if (m_mapList.empty())
-    {
-        return false;
-    }
-
     auto isCurrent = [this](const MapEntry& e) {
         return _stricmp(e.level.c_str(), m_currentLevel.c_str()) == 0 && _stricmp(e.mode.c_str(), m_currentMode.c_str()) == 0;
     };
@@ -256,13 +250,34 @@ bool Server::NextMapInRotation(MapEntry& out, size_t& index, size_t& count)
             }
         }
     }
-    next %= m_mapList.size();
+    return next % m_mapList.size();
+}
 
-    m_mapIndex = next;
-    out = m_mapList[next];
-    index = next;
+bool Server::NextMapInRotation(MapEntry& out, size_t& index, size_t& count)
+{
+    std::lock_guard<std::mutex> lock(m_mapListMutex);
+    if (m_mapList.empty())
+    {
+        return false;
+    }
+    m_mapIndex = NextMapIndex();
+    out = m_mapList[m_mapIndex];
+    index = m_mapIndex;
     count = m_mapList.size();
     return true;
+}
+
+Server::MapEntry Server::PeekNextMap()
+{
+    std::lock_guard<std::mutex> lock(m_mapListMutex);
+    if (!m_mapList.empty())
+    {
+        return m_mapList[NextMapIndex()];
+    }
+    MapEntry current;
+    current.level = m_currentLevel;
+    current.mode = m_currentMode;
+    return current;
 }
 
 __int64 ServerCtorHk(__int64 inst, ServerSpawnInfo& info, SocketManager* socketManager)
@@ -467,6 +482,13 @@ void Server::NewRound()
     ++m_roundGen;
 }
 
+void Server::RequestHumanTeam(int team)
+{
+    m_humanInOldLevel = m_running; // before pending: the server thread checks both
+    m_humanTeam = team;
+    m_humanTeamPending = true;
+}
+
 int Server::NextRoundHumanTeam()
 {
     std::lock_guard<std::mutex> lock(m_roundMutex);
@@ -539,6 +561,21 @@ void Server::ApplyHumanTeamMarker(void* data)
     bool imperial = RoundHumanTeam() == 2;
     *(reinterpret_cast<uint8_t*>(data) + 0x1C) = imperial ? 1 : 0; // BoolEntityData::DefaultValue
     KYBER_LOG(LogLevel::Info, "[Team] bot logic marker: human plays " << (imperial ? "Imperial" : "Rebel"));
+}
+
+// Flags (low 24 bits) of that provider, set by maps/arctic_01/walkerassault/bots.py
+#define WALKER_ASSAULT_PROVIDER 0xB4A0F0
+
+bool Server::IsForeignProvider(void* data)
+{
+    uint32_t flags = 0;
+    if (!m_running || !MarkerFlagsGuarded(data, &flags) || (flags & 0xFFFFFF) != WALKER_ASSAULT_PROVIDER ||
+        _stricmp(m_currentMode.c_str(), "WalkerAssault") == 0)
+    {
+        return false;
+    }
+    KYBER_LOG(LogLevel::Info, "[Team] Walker Assault's bot provider left out (" << m_currentMode << ")");
+    return true;
 }
 
 void Server::AdjustBotCounts(void* data)

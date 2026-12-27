@@ -57,6 +57,7 @@ public:
     {
         std::string level;
         std::string mode;
+        int team = 0; // the human's (1 Rebels, 2 Empire); 0 = the other side than in the round before
     };
     std::vector<MapEntry> m_mapList;
     size_t m_mapIndex = SIZE_MAX; // entry playing now; SIZE_MAX = not started from the list
@@ -65,6 +66,9 @@ public:
     // Picks the entry after the one playing now (the first if the current level is not in the
     // list) and makes it current. False if the list is empty.
     bool NextMapInRotation(MapEntry& out, size_t& index, size_t& count);
+    // Same choice without making it current: what comes after this round (the current level again if the list is empty).
+    MapEntry PeekNextMap();
+    size_t NextMapIndex(); // m_mapListMutex held, list not empty
 
     // What the server is playing. Tracked here because the engine resets GameSettings.Level
     // (back to the frontend level) after a level has started loading.
@@ -101,6 +105,7 @@ public:
     // must not count as the new level's first spawn (that dropped the request). Cleared once that soldier is gone.
     std::atomic<bool> m_humanInOldLevel{ false };
     int m_roundTeam = 0; // the human's team in the round now loading/playing (server thread); sides swap per round
+    void RequestHumanTeam(int team); // for the next level load
     void EnforceHumanTeam();
 
     // One round = one level load Auric starts (Start, LoadLevel, the level-completed rotation). RoundHumanTeam decides
@@ -127,6 +132,10 @@ public:
     // human's team. Original values are kept per data object, so a reload does not subtract twice. Not on Skirmish
     // maps (there the human takes one of the slots).
     void AdjustBotCounts(void* data);
+
+    // The bot provider of Hoth's Walker Assault sits in the level's schematic (in the mode's own layer it is created too
+    // late and no bot spawns), so other modes of the map would run it too: true = do not create it.
+    bool IsForeignProvider(void* data);
 
     // Idle kick (WSGameSettings.NoInteractivity*) is disabled while hosting and restored on Stop().
     void DisableIdleKick();

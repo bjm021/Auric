@@ -993,10 +993,14 @@ void AddMapCommand(ConsoleContext& cc)
     std::vector<std::string> args = ConsoleArgs(cc);
     if (args.size() < 2)
     {
-        KYBER_LOG(LogLevel::Warning, "Usage: Auric.AddMap <Level> <GameMode>, e.g. Auric.AddMap Clouds_01 WalkerAssault (Auric.ListLevels shows the levels)");
+        KYBER_LOG(LogLevel::Warning, "Usage: Auric.AddMap <Level> <GameMode> [team=<1|2>], e.g. Auric.AddMap Clouds_01 WalkerAssault (Auric.ListLevels shows the levels)");
         return;
     }
     Server::MapEntry entry{ ResolveLevelPath(args[0]), "" };
+    if (args.size() > 2 && (args[2] == "team=1" || args[2] == "team=2"))
+    {
+        entry.team = args[2].back() - '0';
+    }
     if (!CheckMode(args[1], entry.mode))
     {
         return;
@@ -1165,9 +1169,7 @@ void LoadLevelCommand(ConsoleContext& cc)
     Server* server = g_program->m_server;
     if (team != 0)
     {
-        server->m_humanInOldLevel = server->m_running; // before pending: the server thread checks both
-        server->m_humanTeam = team;
-        server->m_humanTeamPending = true;
+        server->RequestHumanTeam(team);
         KYBER_LOG(LogLevel::Info, "[Team] you play on team " << team << (team == 1 ? " (Rebels)" : " (Empire)"));
     }
     LevelStart start = MakeLevelStart(levelPath, gamemode, startPoint, difficulty);
@@ -1223,7 +1225,7 @@ Console::Console()
     RegisterConsoleCommand(&LoadLevelCommand, "LoadLevel", "<Level> <GameMode> [StartPoint] [Difficulty] [team=<1|2>]");
     RegisterConsoleCommand(&EndLevelCommand, "EndLevel", "Complete the current level (triggers map rotation)");
     RegisterConsoleCommand(&MessagesCommand, "Messages", "[seconds]: message types dispatched in the last seconds (default 10)");
-    RegisterConsoleCommand(&AddMapCommand, "AddMap", "<Level> <GameMode>: append to the map rotation");
+    RegisterConsoleCommand(&AddMapCommand, "AddMap", "<Level> <GameMode> [team=<1|2>]: append to the map rotation");
     RegisterConsoleCommand(&RemoveMapCommand, "RemoveMap", "<Number>: remove from the map rotation");
     RegisterConsoleCommand(&ClearMapsCommand, "ClearMaps", "Empty the map rotation");
     RegisterConsoleCommand(&ListMapsCommand, "ListMaps", "Show the map rotation");

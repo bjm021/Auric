@@ -25,6 +25,7 @@
 #include <Core/Program.h>
 #include <Core/Client.h>
 #include <Core/Server.h>
+#include <Hook/HookManager.h>
 #include <Base/Log.h>
 
 #include <Windows.h>
@@ -442,6 +443,34 @@ void OnServerLevel(const char* level, const char* mode)
     }).detach();
 }
 } // namespace LoadingScreen
+
+// EndOfRoundControlEntity's event handler. The stats screen after the scoreboard is a loading screen too
+// (UI/InGame/EndOfRound/EndOfRoundAnimationAsset), shown ~2 s before the level completes and kept until the next one is
+// in. Its values come from EA's servers (all 0 here), so the host sees the next map's screen instead. Its second event
+// (0x6e805b14) works on whatever screen is up and goes through.
+constexpr uint32_t kShowEndOfRound = 0x13AD4937;
+
+void EndOfRoundControlEventHk(void* entity, void* event)
+{
+    static const auto trampoline = HookManager::Call(EndOfRoundControlEventHk);
+    Server* server = g_program != nullptr ? g_program->m_server : nullptr;
+    uint32_t id = 0;
+    if (server != nullptr && server->m_running && Read(reinterpret_cast<uintptr_t>(event) + 8, id) && id == kShowEndOfRound)
+    {
+        Server::MapEntry next = server->PeekNextMap();
+        if (LoadingScreen::Show(next.level, next.mode, false, next.team != 0 ? next.team : server->NextRoundHumanTeam()))
+        {
+            KYBER_LOG(LogLevel::Info, "[LoadingScreen] shown instead of the stats screen");
+            return;
+        }
+    }
+    trampoline(entity, event);
+}
+
+void InstallLoadingScreenHooks()
+{
+    HookManager::CreateHook(HOOK_OFFSET(0x1413F91C0), EndOfRoundControlEventHk);
+}
 
 void LoadingScreenCommand(ConsoleContext& cc)
 {

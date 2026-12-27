@@ -247,6 +247,10 @@ void* EntityFactory_InternalCreateEntityHk(void* params, void* datacontext)
     }
     if (g_program->m_server != nullptr && name != nullptr && strcmp(name, "AIPlayerProviderData") == 0)
     {
+        if (g_program->m_server->IsForeignProvider(data))
+        {
+            return nullptr;
+        }
         g_program->m_server->AdjustBotCounts(data);
     }
 

@@ -387,6 +387,10 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
         bool fromList = server->NextMapInRotation(map, mapIndex, mapCount);
         std::string targetLevel = fromList ? map.level : server->m_currentLevel;
         std::string targetMode = fromList ? map.mode : server->m_currentMode;
+        if (fromList && map.team != 0)
+        {
+            server->RequestHumanTeam(map.team);
+        }
         if (IsSkirmishLevel(targetLevel))
         {
             // LoadNextLevel only carries level and mode; a Skirmish map also needs its start point
@@ -414,6 +418,8 @@ void MessageManagerDispatchMessageHk(void* inst, Message* message)
         }
         if (!IsSkirmishLevel(targetLevel))
         {
+            // else the game shows its start-up screen (LoadLevelStart does the same for Auric.LoadLevel)
+            LoadingScreen::Show(targetLevel, targetMode, false, server->NextRoundHumanTeam());
             ServerMapSequencer_LoadNextLevel(nextLevel);
         }
     }
@@ -487,6 +493,7 @@ void Program::InitializeGameHooks()
         HookManager::CreateHook(hook.offset, hook.hook);
     }
     InstallInspectHooks();
+    InstallLoadingScreenHooks();
     Hook::ApplyQueuedActions();
 }
 
