@@ -914,6 +914,13 @@ public:
         return reinterpret_cast<name*>(GetExtent(name::s_registration));                                                                   \
     }
 
+// A player's online id: the number and the name behind it (the game copies the name up to its 0).
+struct OnlineId
+{
+    uint64_t id;
+    char name[24];
+};
+
 class ServerPlayer
 {
 public:
@@ -922,7 +929,9 @@ public:
     class MemoryArena* m_memoryArena;       // 0x0010
     char* m_name;                           // 0x0018
     char pad_0020[0x14];                    // 0x0020
-    uint64_t m_id;                          // 0x0034
+    uint64_t m_id;                          // 0x0038, the number of the OnlineId here (0 for bots)
+
+    const OnlineId& GetOnlineId() const { return *reinterpret_cast<const OnlineId*>(&m_id); }
 
     void LogExtents();
     TypeObject* GetExtent(const char* name);
@@ -940,6 +949,7 @@ public:
     bool Teleport(const LinearTransform& transform);
 
     AU_DECLARE_GAMEMEMBERFUNC(0x140ACBED0, void, SetTeam, (teamId), int teamId)
+    AU_DECLARE_GAMEMEMBERFUNC(0x140ACBDD0, void, SetOnlineId, (id), const OnlineId& id)    // and tells the clients
     AU_DECLARE_GAMEMEMBERFUNC(0x140AC1670, void, SetInputEnabled, (inputAction, enabled), int inputAction, bool enabled)
     AU_DECLARE_GAMEMEMBERFUNC_NOARGS(0x140AC4EF0, bool, IsAlive)
     AU_DECLARE_GAMEMEMBERFUNC_NOARGS(0x140AC3550, bool, IsInVehicle)

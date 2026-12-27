@@ -867,6 +867,21 @@ void RunPendingTeleport()
     }
 }
 
+// Auric.Partner auto | off | bot <n>: Partner.cpp; auto is on from the start, bot <n> = #n of Auric.Bots.
+void SetPartnerMode(bool automatic, int bot); // Partner.cpp
+
+void PartnerCommand(ConsoleContext& cc)
+{
+    std::vector<std::string> args = ConsoleArgs(cc);
+    const int bot = args.size() == 2 && args[0] == "bot" ? atoi(args[1].c_str()) : 0;
+    if (bot <= 0 && (args.size() != 1 || (args[0] != "auto" && args[0] != "off")))
+    {
+        cc << "Usage: Auric.Partner auto | off | bot <n>";
+        return;
+    }
+    SetPartnerMode(args[0] != "off", bot > 0 ? bot : -1);
+}
+
 void ExtentDebug(ConsoleContext& cc)
 {
     ServerPlayer* serverPlayer = ServerGameContext::Get()->GetPlayerManager()->m_players[0];
@@ -1235,6 +1250,7 @@ Console::Console()
     RegisterConsoleCommand(&HostInfoCommand, "HostInfo", "<key=value> ...: told to launchers that ask this host what it plays");
     RegisterConsoleCommand(&SetTeamCommand, "SetTeam", "<Player> <Team>");
     RegisterConsoleCommand(&PrintPlayerManagers, "PrintPlayerManagers", "");
+    RegisterConsoleCommand(&PartnerCommand, "Partner", "auto | off | bot <n>");
     RegisterConsoleCommand(&TeleportCommand, "Teleport", "<x> <y> <z> | mark [n] | bot <n>");
     RegisterConsoleCommand(&BotsCommand, "Bots", "List all bots with team and position (in the Auric log)");
     RegisterConsoleCommand(&WhereCommand, "Where", "Show your position (F8 logs a numbered marker)");

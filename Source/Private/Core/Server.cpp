@@ -635,6 +635,8 @@ void ServerIdleCheckHk(void* inst, float deltaTime)
 }
 
 void RunPendingTeleport(); // Console.cpp
+void UpdatePartners();    // Partner.cpp
+void InitPartnerHooks();
 
 void ServerUpdateGameHk(void* inst, const void* params)
 {
@@ -649,6 +651,7 @@ void ServerUpdateGameHk(void* inst, const void* params)
         server->EnforceHumanTeam();
         server->CountHumans();
         RunPendingTeleport();
+        UpdatePartners();
     }
     if (server != nullptr && server->m_endLevelRequested.exchange(false))
     {
@@ -678,6 +681,7 @@ void Server::InitializeGameHooks()
     {
         HookManager::CreateHook(hook.offset, hook.hook);
     }
+    InitPartnerHooks();
     Hook::ApplyQueuedActions();
 }
 

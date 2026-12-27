@@ -12,7 +12,7 @@ namespace Kyber
 {
 TL_DECLARE_FUNC(0x14125D6A0, bool, ForceCard_IncreaseChargeCount, ForceCardSlot* slot, int numCharges)
 TL_DECLARE_FUNC(0x14126DF10, uint64_t, ForceCard_SyncChargeCount, void* a, int unk)
-TL_DECLARE_FUNC(0x1411C9310, void, OnlinePlayerExtent_SetPartner, void* inst, uint64_t id, bool unk)
+TL_DECLARE_FUNC(0x1411C9310, void, OnlinePlayerExtent_SetPartner, void* inst, const OnlineId* id, bool unk)
 
 PlayerExtentRegistration* ForceCardServerPlayerExtent::s_registration = reinterpret_cast<PlayerExtentRegistration*>(0x1427C2F38);
 PlayerExtentRegistration* OnlineServerPlayerExtent::s_registration = reinterpret_cast<PlayerExtentRegistration*>(0x1427C2B48);
@@ -50,21 +50,22 @@ void OnlineServerPlayerExtent::SetPartner(ServerPlayer* newPartner)
 {
     if (newPartner == nullptr)
     {
-        OnlinePlayerExtent_SetPartner(this, 0, 0);
+        static const OnlineId s_nobody = {};
+        OnlinePlayerExtent_SetPartner(this, &s_nobody, 0);
         return;
     }
     
     if (m_currentPartner != 0)
     {
 
-        if (ServerPlayer* currentPartner = ServerGameContext::Get()->GetPlayerManager()->GetPlayer(m_currentPartner))
+        if (ServerPlayer* currentPartner = ServerGameContext::Get()->GetPlayerManager()->GetPlayer(m_currentPartner, true))
         {
             currentPartner->GetOnlineServerPlayerExtent()->SetPartner(nullptr);
         }
     }
 
-    OnlinePlayerExtent_SetPartner(this, newPartner->m_id, 0);
-    OnlinePlayerExtent_SetPartner(newPartner->GetOnlineServerPlayerExtent(), GetPlayer()->m_id, 0);
+    OnlinePlayerExtent_SetPartner(this, &newPartner->GetOnlineId(), 0);
+    OnlinePlayerExtent_SetPartner(newPartner->GetOnlineServerPlayerExtent(), &GetPlayer()->GetOnlineId(), 0);
 }
 
 void ClientPlayer::LogExtents()
